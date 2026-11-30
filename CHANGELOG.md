@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.5.17
+
+- New: the options have a **Tooltips** section with a switch for every line CraftProfit adds to item
+  tooltips: the title, auction price, scan age, depth value, own scan price, normal price, cheap or high now,
+  break-even and stack totals. **Show more only while holding** (Shift, Ctrl or Alt) shows only the auction
+  price until you hold that key: hold it while you hover an item, or press it with the tooltip open to add
+  the other lines (they stay until the tooltip is drawn again).
+- Changed: the options page (Options > AddOns > CraftProfit, and `/cf options`) now looks and is laid out
+  like the game's own Options pages: the same checkboxes, dropdowns, fonts and section headers. Every option
+  sits on one line, its name on the left and its checkbox or dropdown in one column on the right. The
+  sections are Prices, Craft cost, Profession window, Auction House, Tooltips and Other. Options that
+  belong to another one are indented under it and greyed out while it is off. Hover a line for what it does.
+- New: with TradeSkillMaster, pick which TSM price CraftProfit uses. **TSM sale price**, **TSM reagent
+  cost** and the new **TSM sold per day** (in the options, under Price source) list every price source TSM
+  offers, your own TSM custom sources included. Any other TSM price string: `/cf tsm sale | cost | sold
+  <string>`, for example `/cf tsm sale first(DBMinBuyout, DBMarket)`.
+- Changed: the options only show the settings of the price source in use: the TSM prices while TSM is the
+  source (chosen, or picked by Automatic), "Sale price from own scan" while CraftProfit's own scan is.
+  Dropdowns are wider, so long choices such as TSM prices are not cut off.
+- Fixed: the options page is built the first time you open it, so options of addons that finish loading late
+  (TSM's price sources) are there.
+- Changed: every option with choices is now a dropdown (price source, sale price, Auction House cut, which
+  profit to show, what the recipe tag shows, where the profit panel goes, TSM prices), instead of a button
+  you clicked through.
+
 ## 0.5.16
 
 This version fixes the "CraftProfit has been blocked" errors that 0.5.14 and 0.5.15 reported. Thanks to

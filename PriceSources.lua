@@ -217,6 +217,8 @@ Sources:Register({
 local function TSMValue(priceString, itemID)
 	local api = _G.TSM_API
 	if not api or type(api.GetCustomPriceValue) ~= "function" then return nil end
+	-- "" is "not from TSM" (TSM sold per day: Own scans only)
+	if type(priceString) ~= "string" or priceString == "" then return nil end
 	local value = api.GetCustomPriceValue(priceString, "i:" .. itemID)
 	return value
 end

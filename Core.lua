@@ -33,6 +33,17 @@ CP.defaults = {
 	tsmCost = "min(DBMarket, VendorBuy)",
 	tsmSoldPerDay = "DBRegionSoldPerDay",
 	tooltip = true,               -- CraftProfit block (auction price, scan status) in item tooltips
+	-- which lines of that block show (Tooltip.lua KINDS)
+	tooltipTitle = true,          -- the "CraftProfit" title line (and the empty line above it)
+	tooltipPrice = true,          -- auction price
+	tooltipAge = true,            -- scan age / last scan / updated
+	tooltipDepth = true,          -- depth value
+	tooltipOwnScan = true,        -- own scan next to Auctionator / TSM prices
+	tooltipNormal = true,         -- 7-day normal price
+	tooltipNow = true,            -- cheap / high verdict
+	tooltipBreakEven = true,      -- break-even for the open recipe
+	tooltipStack = true,          -- stack line, Shift for stack totals
+	tooltipModifier = "none",     -- none | shift | ctrl | alt: every line but the price waits for that key
 	versionNotice = true,         -- one chat line when another player's copy is a newer release (Net.lua)
 	sendReports = true,           -- whisper blocked-action records to the author's characters (Net.lua)
 	debug = false,
@@ -1033,6 +1044,7 @@ local function PrintHelp()
 	CP:Print("  /cf scan - scan the Auction House (AH must be open)")
 	CP:Print("  /cf depth [on | off] - read your reagents' and outputs' listings now (on/off: after every full scan)")
 	CP:Print("  /cf source auto | craftprofit | auctionator | tsm")
+	CP:Print("  /cf tsm sale | cost | sold <TSM price string> - any TSM price string (the options list every TSM source)")
 	CP:Print("  /cf sort - toggle sort recipes by profit")
 	CP:Print("  /cf profit - toggle listing only profitable crafts")
 	CP:Print("  /cf tag profit | margin | both - what the recipe rows show")
@@ -1081,6 +1093,30 @@ local function HandleSlash(input)
 			CP:Print("price source set to %s (active: %s)", key, active and active.name or "none")
 		else
 			CP:Print("unknown source '%s'. Use auto, craftprofit, auctionator or tsm.", rest)
+		end
+	elseif cmd == "tsm" then
+		-- /cf tsm [sale | cost | sold] [TSM price string]: any price string, beyond what the options list
+		local which, str = rest:match("^(%S+)%s*(.-)$")
+		local keys = { sale = "tsmSale", cost = "tsmCost", sold = "tsmSoldPerDay" }
+		local key = which and keys[which:lower()]
+		if not key then
+			CP:Print("TSM prices: sale %s, cost %s, sold per day %s", CP.settings.tsmSale, CP.settings.tsmCost,
+				CP.settings.tsmSoldPerDay ~= "" and CP.settings.tsmSoldPerDay or "own scans only")
+			CP:Print("  /cf tsm sale | cost | sold <TSM price string>, e.g. /cf tsm sale first(DBMinBuyout, DBMarket) (sold off: own scans only)")
+		elseif str == "" then
+			CP:Print("give a TSM price string, e.g. /cf tsm %s DBMarket", which:lower())
+		else
+			if key == "tsmSoldPerDay" and str:lower() == "off" then str = "" end
+			local api = _G.TSM_API
+			if str ~= "" and api and type(api.IsCustomPriceValid) == "function" then
+				local ok, valid, err = pcall(api.IsCustomPriceValid, str)
+				if ok and not valid then
+					CP:Print("TSM does not take '%s': %s", str, tostring(err or "invalid price string"))
+					return
+				end
+			end
+			CP:SetSetting(key, str)
+			CP:Print("TSM %s price: %s", which:lower(), str ~= "" and str or "own scans only")
 		end
 	elseif cmd == "sort" then
 		CP.UI:SetSortByProfit(not CP.settings.sortByProfit)

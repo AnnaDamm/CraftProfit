@@ -1,12 +1,16 @@
 -- CraftProfit :: Options
 -- Options > AddOns > CraftProfit, and /cf options as a window of its own.
 --
--- The page is CraftProfit's own frame (a canvas category) with its own checkboxes and choice buttons. It used
+-- The page is CraftProfit's own frame (a canvas category) with its own checkboxes and dropdowns. It used
 -- to be built from Blizzard's standard setting rows (a vertical layout category). Those rows are shared by
 -- every page of the Options window: after a row had shown a CraftProfit dropdown, the game counted it as
 -- written by CraftProfit, and when the same row later showed the Social page's Discord option the game
--- blocked IsUserOAuthed() (0.5.15 report). Nothing here calls into Blizzard's own option rows or menus, and
+-- blocked IsUserOAuthed() (0.5.15 report). Nothing here calls into Blizzard's own option rows, and
 -- /cf options opens CraftProfit's own window instead of steering the Options window from addon code.
+--
+-- Layout and look: those of the game's own Options pages. Gold names in one column (an option of an option
+-- one step further in), checkboxes and dropdowns in one column right of the middle, white section headers.
+-- A setting with choices is always a dropdown, never a button that cycles through values.
 
 local _, CP = ...
 local Options = {}
@@ -18,18 +22,71 @@ Options.TSM_SALE = {
 	{ "DBMinBuyout", "Lowest buyout (DBMinBuyout)" },
 	{ "DBRecent", "Recent value (DBRecent)" },
 	{ "DBHistorical", "Historical value (DBHistorical)" },
-	{ "DBRegionMarketAvg", "Region market average (DBRegionMarketAvg)" },
-	{ "DBRegionSaleAvg", "Region sale average (DBRegionSaleAvg)" },
+	{ "DBRegionMarketAvg", "Region market (DBRegionMarketAvg)" },
+	{ "DBRegionSaleAvg", "Region sale (DBRegionSaleAvg)" },
 }
 Options.TSM_COST = {
-	{ "min(DBMarket, VendorBuy)", "Market value, or vendor price if cheaper" },
-	{ "min(DBMinBuyout, VendorBuy)", "Lowest buyout, or vendor price if cheaper" },
+	{ "min(DBMarket, VendorBuy)", "Market value, or vendor if cheaper" },
+	{ "min(DBMinBuyout, VendorBuy)", "Lowest buyout, or vendor if cheaper" },
 	{ "DBMarket", "Market value (DBMarket)" },
 	{ "DBMinBuyout", "Lowest buyout (DBMinBuyout)" },
 	{ "DBRecent", "Recent value (DBRecent)" },
 	{ "DBHistorical", "Historical value (DBHistorical)" },
-	{ "DBRegionMarketAvg", "Region market average (DBRegionMarketAvg)" },
+	{ "DBRegionMarketAvg", "Region market (DBRegionMarketAvg)" },
 }
+
+Options.TSM_SOLD = {
+	{ "DBRegionSoldPerDay", "Region sold per day (DBRegionSoldPerDay)" },
+	{ "", "Own scans only" },
+}
+
+-- Every price source TSM offers (its own, other addons' it reads, the player's custom sources), as
+-- { key, description }, sorted. Empty when this TSM has no such function.
+function Options:TSMSources()
+	local api = _G.TSM_API
+	if not (api and type(api.GetPriceSourceKeys) == "function") then return {} end
+	local keys = {}
+	local ok = pcall(api.GetPriceSourceKeys, keys)
+	if not ok then return {} end
+	local out = {}
+	for k, v in pairs(keys) do
+		-- filled as a list of keys or as a key -> true set, depending on the TSM version
+		local key = type(k) == "string" and k or v
+		if type(key) == "string" and key ~= "" then
+			local desc
+			if type(api.GetPriceSourceDescription) == "function" then
+				local okd, d = pcall(api.GetPriceSourceDescription, key)
+				if okd and type(d) == "string" and d ~= "" then desc = d end
+			end
+			out[#out + 1] = { key, desc }
+		end
+	end
+	table.sort(out, function(a, b) return a[1] < b[1] end)
+	return out
+end
+
+-- The choices of a TSM price setting: the common ones first, then every other source TSM offers (only those
+-- whose key contains `filter`, when given), then a price string set with /cf tsm that is none of these.
+function Options:TSMChoices(fixed, key, filter)
+	return function()
+		local list, seen = {}, {}
+		for _, c in ipairs(fixed) do
+			list[#list + 1] = c
+			seen[c[1]] = true
+		end
+		for _, s in ipairs(Options:TSMSources()) do
+			if not seen[s[1]] and (not filter or s[1]:find(filter, 1, true)) then
+				list[#list + 1] = { s[1], s[2] and (s[1] .. " - " .. s[2]) or s[1] }
+				seen[s[1]] = true
+			end
+		end
+		local current = CP.settings[key]
+		if type(current) == "string" and current ~= "" and not seen[current] then
+			list[#list + 1] = { current, "Custom: " .. current }
+		end
+		return list
+	end
+end
 
 -- calls a frame method only when the client has it
 local function Call(obj, method, ...)
@@ -43,86 +100,96 @@ function Options:Set(key, value, onSet)
 	CP:Fire("SETTINGS_CHANGED", key, value)
 end
 
-local function UsingTSM()
-	local def = CP.Sources:Resolve()
-	return def ~= nil and def.key == "tsm"
-end
 
--- The page, top to bottom. choice: { value, label } list (a function when it depends on the client);
--- enabled: the control is greyed out while it returns false.
+-- The page, top to bottom. Kinds: header, check (on/off), choice (a dropdown; choices is a { value, label }
+-- list, or a function when it depends on the client), percent (a dropdown of whole percents, stored as a
+-- fraction). sub: an option of the line above it, indented. parent: greyed out while that setting is off.
+-- enabled: greyed out while it returns false. shown: the row is left out (the rows below move up) while it
+-- returns false.
 function Options:Spec()
 	local spec = {}
 	local function Add(t) spec[#spec + 1] = t end
 
 	Add({ kind = "header", label = "Prices" })
 	Add({ kind = "choice", key = "source", label = "Price source",
-		tooltip = "Where CraftProfit reads auction prices from. Automatic picks the first installed source that has data.",
+		tooltip = "Where CraftProfit reads auction prices from. Automatic uses the first installed source that has data: Auctionator, then TradeSkillMaster, then CraftProfit's own scan.",
 		choices = function()
-			local list = { { "auto", "Automatic (Auctionator, TSM, then own scan)" } }
+			local list = { { "auto", "Automatic" } }
 			for _, def in ipairs(CP.Sources.list) do
-				list[#list + 1] = { def.key, def.name .. (def:IsAvailable() and "" or "  (not installed)") }
+				list[#list + 1] = { def.key, def.name .. (def:IsAvailable() and "" or " (not installed)") }
 			end
 			return list
 		end })
+	-- the settings of one price source only show while that source is the one in use (Automatic included)
+	local function Using(key) return function() local def = CP.Sources:Resolve() return def ~= nil and def.key == key end end
 	local tsm = CP.Sources:Get("tsm")
 	if tsm and tsm:IsAvailable() then
-		local function TSMChoices(fixed, key)
-			return function()
-				local list, current, listed = {}, CP.settings[key], false
-				for _, c in ipairs(fixed) do
-					list[#list + 1] = c
-					if c[1] == current then listed = true end
-				end
-				-- a string set by hand in the saved settings stays selectable instead of being dropped
-				if type(current) == "string" and current ~= "" and not listed then
-					list[#list + 1] = { current, "Custom: " .. current }
-				end
-				return list
-			end
-		end
-		Add({ kind = "choice", key = "tsmSale", label = "TSM sale price", choices = TSMChoices(Options.TSM_SALE, "tsmSale"), enabled = UsingTSM, indent = true,
-			tooltip = "Which TSM price counts as the expected sale price of what you craft. Used only while TradeSkillMaster is the price source. DB prices need TSM auction data for your realm." })
-		Add({ kind = "choice", key = "tsmCost", label = "TSM reagent cost", choices = TSMChoices(Options.TSM_COST, "tsmCost"), enabled = UsingTSM, indent = true,
-			tooltip = "Which TSM price counts as the cost of each reagent. Used only while TradeSkillMaster is the price source. DB prices need TSM auction data for your realm." })
+		local note = " Any other TSM price string: /cf tsm."
+		Add({ kind = "choice", key = "tsmSale", label = "TSM sale price", sub = true, shown = Using("tsm"), choices = Options:TSMChoices(Options.TSM_SALE, "tsmSale"),
+			tooltip = "Which TSM price counts as the expected sale price of what you craft. The list has every price source TSM offers, your own TSM custom sources included." .. note })
+		Add({ kind = "choice", key = "tsmCost", label = "TSM reagent cost", sub = true, shown = Using("tsm"), choices = Options:TSMChoices(Options.TSM_COST, "tsmCost"),
+			tooltip = "Which TSM price counts as the cost of each reagent. The list has every price source TSM offers, your own TSM custom sources included." .. note })
+		Add({ kind = "choice", key = "tsmSoldPerDay", label = "TSM sold per day", sub = true, shown = Using("tsm"), choices = Options:TSMChoices(Options.TSM_SOLD, "tsmSoldPerDay", "SoldPerDay"),
+			tooltip = "Which TSM figure the profit panel shows as sold per day. Own scans only: CraftProfit's estimate from its own scans." .. note })
 	end
-	Add({ kind = "choice", key = "saleBasis", label = "Sale price basis (own scan)",
-		tooltip = "Which price from your own scans counts as the expected sale price.",
-		choices = { { "min", "Lowest current buyout" }, { "market", "Market value (depth, else median of recent scans)" } } })
+	Add({ kind = "choice", key = "saleBasis", label = "Sale price from own scan", sub = true, shown = Using("craftprofit"),
+		tooltip = "Which price from CraftProfit's own scans counts as the expected sale price. Market value uses the listing depth when it has been read, else the median of recent scans.",
+		choices = { { "min", "Lowest buyout" }, { "market", "Market value" } } })
 	Add({ kind = "percent", key = "ahCut", label = "Auction House cut", min = 0, max = 15,
 		tooltip = "Percentage the Auction House keeps from a sale. Retail uses 5%." })
-	Add({ kind = "choice", key = "netBasis", label = "Profit when selling to",
-		tooltip = "Which profit the recipe tags, the sort and the details panel lead with. The panel always shows the other one too.",
-		choices = { { "ah", "Auction House (after the cut)" }, { "vendor", "Vendor (sell price, no scan needed)" } } })
-	Add({ kind = "check", key = "craftIntermediates", label = "Craft reagents I can make",
-		tooltip = "Price reagents you have a learned recipe for (e.g. Bolt of Woolen Cloth) at their own craft cost instead of the auction price. Open each profession once per session so its recipes are known." })
-	Add({ kind = "check", key = "craftOnlyWhenCheaper", label = "Craft reagents only when cheaper", indent = true,
-		tooltip = "With the option above: keep the buy price when buying the reagent is cheaper than crafting it. Turn off to always assume you craft it (skill-ups)." })
+
+	Add({ kind = "header", label = "Craft cost" })
 	Add({ kind = "check", key = "useVendorWhenCheaper", label = "Use vendor price when cheaper",
 		tooltip = "Reagents sold by vendors (thread, vials, dye) cost the vendor price if it is lower than the auction price." })
+	Add({ kind = "check", key = "craftIntermediates", label = "Craft reagents I can make",
+		tooltip = "Price reagents you have a learned recipe for (e.g. Bolt of Woolen Cloth) at their own craft cost instead of the auction price. Open each profession once per session so its recipes are known." })
+	Add({ kind = "check", key = "craftOnlyWhenCheaper", label = "Only when crafting is cheaper", sub = true, parent = "craftIntermediates",
+		tooltip = "Keep the buy price when buying the reagent is cheaper than crafting it. Turn off to always assume you craft it (skill-ups)." })
 
 	Add({ kind = "header", label = "Profession window" })
+	Add({ kind = "choice", key = "netBasis", label = "Show profit for selling to",
+		tooltip = "Which profit the recipe tags, the sort and the profit panel lead with. The panel always shows the other one too. Vendor needs no scan.",
+		choices = { { "ah", "Auction House" }, { "vendor", "Vendor" } } })
 	Add({ kind = "check", key = "showRowTags", label = "Profit tags in the recipe list", tooltip = "Show a profit tag on every recipe row." })
-	Add({ kind = "choice", key = "rowTag", label = "Recipe row tag shows", indent = true,
-		tooltip = "Rows are narrow; the compact profit leaves the most room for recipe names. Full numbers are always in the details panel.",
-		choices = { { "profit", "Net profit (e.g. +12.4g)" }, { "margin", "Margin (e.g. +27%)" }, { "both", "Profit and margin (less room for names)" } } })
+	Add({ kind = "choice", key = "rowTag", label = "Tag shows", sub = true, parent = "showRowTags",
+		tooltip = "Rows are narrow; the profit alone leaves the most room for recipe names. Full numbers are always in the profit panel.",
+		choices = { { "profit", "Net profit (+12.4g)" }, { "margin", "Margin (+27%)" }, { "both", "Profit and margin" } } })
 	Add({ kind = "check", key = "sortByProfit", label = "Sort recipes by profit", onSet = function(v) CP.UI:SetSortByProfit(v) end,
 		tooltip = "Within each category, list the most profitable recipes first." })
-	Add({ kind = "check", key = "profitableOnly", label = "Only show profitable crafts", onSet = function(v) CP.UI:SetProfitableOnly(v) end,
+	Add({ kind = "check", key = "profitableOnly", label = "Only show profitable recipes", onSet = function(v) CP.UI:SetProfitableOnly(v) end,
 		tooltip = "Show only recipes that make a profit: hides losses, break-even and unknown profit (missing prices)." })
 	Add({ kind = "check", key = "showPanel", label = "Profit panel in recipe details",
 		tooltip = "Show the profit breakdown (Auction House and vendor) for the selected recipe." })
-	Add({ kind = "choice", key = "panelDock", label = "Profit panel when there is no room", indent = true,
+	Add({ kind = "choice", key = "panelDock", label = "When it does not fit", sub = true, parent = "showPanel",
 		tooltip = "Recipes with a long description and many reagents leave no room for the profit panel inside the recipe details. It then opens in its own small window here. Right suits small screens. If the chosen side would leave the screen, the other one is used.",
-		choices = { { "below", "Below the profession window" }, { "right", "Right of the profession window" } } })
+		choices = { { "below", "Below the window" }, { "right", "Right of the window" } } })
 	Add({ kind = "check", key = "showReagentPrices", label = "Reagent prices in recipe details", tooltip = "Show unit price and line total under each reagent." })
-	Add({ kind = "check", key = "trainerTags", label = "Profit tags at profession trainers",
+	Add({ kind = "check", key = "trainerTags", label = "Profit tags at trainers",
 		tooltip = "Show each recipe's profit in the trainer window, so you can see which recipes are worth learning first. The tooltip adds the breakdown and how many crafts pay back the training cost." })
 
-	Add({ kind = "header", label = "Auction House and tooltips" })
+	Add({ kind = "header", label = "Auction House" })
 	Add({ kind = "check", key = "scanButton", label = "Scan button in the Auction House", tooltip = "Show the CraftProfit Scan button next to the money display in the Auction House." })
 	Add({ kind = "check", key = "depthScan", label = "Depth scan after a full scan",
 		tooltip = "After a full scan, read the listings of every reagent and output of your learned recipes, so one cheap listing cannot fake the market price. /cf depth runs it on its own." })
-	Add({ kind = "check", key = "tooltip", label = "Price block in item tooltips", tooltip = "Add the auction price, its source and the scan age (or why there is no price) to every item tooltip." })
+
+	-- every line of the tooltip block has its own switch (Tooltip.lua KINDS)
+	Add({ kind = "header", label = "Tooltips" })
+	Add({ kind = "check", key = "tooltip", label = "CraftProfit lines in item tooltips", tooltip = "Add CraftProfit's price lines to item tooltips. Off: none of the lines below." })
+	local function Line(key, label, tip)
+		Add({ kind = "check", key = key, label = label, sub = true, parent = "tooltip", tooltip = tip })
+	end
+	Line("tooltipTitle", "Title line", "The \"CraftProfit\" title above the lines, with an empty line before it.")
+	Line("tooltipPrice", "Auction price", "The price CraftProfit uses for the item, from the price source in use (or why there is none: not listed, no scan yet).")
+	Line("tooltipAge", "Scan age", "How old that price is: Scanned / Updated / Last scan.")
+	Line("tooltipDepth", "Depth value", "Own scan: the price of the cheapest part of the supply, so one cheap listing does not fake the price.")
+	Line("tooltipOwnScan", "Own scan price", "With Auctionator or TSM as the price source: CraftProfit's own scan price as a second opinion.")
+	Line("tooltipNormal", "Normal price", "The median of the last 7 days (or how many days it has learned so far).")
+	Line("tooltipNow", "Cheap or high now", "Today's price against the normal price.")
+	Line("tooltipBreakEven", "Break-even", "For a reagent of the recipe open in the profession window: the most it may cost before the craft stops paying.")
+	Line("tooltipStack", "Stack totals", "For a stack in your bags: a line saying Shift shows the prices for the whole stack, and Shift doing that.")
+	Add({ kind = "choice", key = "tooltipModifier", label = "Show more only while holding", sub = true, parent = "tooltip",
+		tooltip = "Show only the auction price, and the other lines while this key is held. Press it with the tooltip open to add them, or hold it while you hover the item.",
+		choices = { { "none", "Always show all" }, { "shift", "Shift" }, { "ctrl", "Ctrl" }, { "alt", "Alt" } } })
 
 	Add({ kind = "header", label = "Other" })
 	Add({ kind = "check", key = "versionNotice", label = "Tell me when a newer version is out", tooltip = "One chat line per session when a guild or group member runs a newer CraftProfit release." })
@@ -132,124 +199,221 @@ function Options:Spec()
 	return spec
 end
 
-local function Choices(item)
+-- The choices of a dropdown: { value, label } pairs. A percent is offered in whole steps and stored as a fraction.
+function Options:Choices(item)
+	if item.kind == "percent" then
+		local list = {}
+		for p = item.min, item.max do list[#list + 1] = { p / 100, p .. "%" } end
+		return list
+	end
 	local c = item.choices
 	if type(c) == "function" then c = c() end
 	return c or {}
 end
 
--- the label of the current choice and its position in the list (1 when the stored value is not listed)
-local function Current(item)
-	local list, value = Choices(item), CP.settings[item.key]
-	for i, c in ipairs(list) do
-		if c[1] == value then return c[2], i, list end
+local function Same(item, a, b)
+	if item.kind == "percent" then return type(a) == "number" and type(b) == "number" and math.abs(a - b) < 0.0001 end
+	return a == b
+end
+
+-- the label of the current choice; a percent no choice has (/cf cut 4.5) as itself; "" otherwise
+function Options:Current(item)
+	local value = CP.settings[item.key]
+	for _, c in ipairs(self:Choices(item)) do
+		if Same(item, c[1], value) then return c[2], true end
 	end
-	return list[1] and list[1][2] or "", 1, list
+	if item.kind == "percent" and type(value) == "number" then return string.format("%g%%", value * 100), false end
+	return "", false
+end
+
+function Options:IsShown(item)
+	return not item.shown or item.shown() and true or false
+end
+
+-- greyed out: its own condition says so, or the setting it belongs to is off
+function Options:IsEnabled(item)
+	if item.parent and not CP.settings[item.parent] then return false end
+	if item.enabled and not item.enabled() then return false end
+	return true
 end
 
 local function ShowTip(owner, item)
 	GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
-	GameTooltip:AddLine(item.label)
-	if item.kind == "choice" then
-		local _, at, list = Current(item)
-		for i, c in ipairs(list) do
-			if i == at then GameTooltip:AddLine("> " .. c[2], 1, 0.82, 0) else GameTooltip:AddLine("  " .. c[2], 0.8, 0.8, 0.8) end
-		end
-		GameTooltip:AddLine("Click: next  |  Right-click: previous", 0.5, 0.5, 0.5)
-	end
-	if item.tooltip then GameTooltip:AddLine(item.tooltip, 1, 1, 1, true) end
+	GameTooltip:AddLine(item.label, 1, 1, 1)
+	if item.tooltip then GameTooltip:AddLine(item.tooltip, 1, 0.82, 0, true) end
 	GameTooltip:Show()
 end
 
-local ROW_H, LABEL_W, CONTROL_W = 28, 250, 300
+-- The look of the game's own Options rows (Blizzard_SettingControls): gold label 37 in (15 more per sub
+-- level), dropdowns 260 wide (220 in the game's), white section headers. Rows are taller (34) and the controls start a little
+-- further right (CONTROL_X) than the game's, so rows do not touch and the longer names fit. Same pieces,
+-- built as CraftProfit's own frames (the shared rows themselves are not used, see the top).
+local MENU_ROWS = 20
+local PAD, SUB, ROW_H, ROW_W, LABEL_X, DROPDOWN_W, CONTROL_X = 8, 15, 34, 600, 37, 260, 285
+Options.PAGE_W = ROW_W + 2 * PAD
 
--- Builds the controls into parent (a scroll child). Returns a function that brings them up to date.
-function Options:Build(parent)
-	local controls = {}
-	local y = -8
-	for _, item in ipairs(self:Spec()) do
-		local x = item.indent and 28 or 12
-		if item.kind == "header" then
-			y = y - 6
-			local h = parent:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-			h:SetPoint("TOPLEFT", parent, "TOPLEFT", 12, y)
-			h:SetText(item.label)
-			y = y - 26
-		elseif item.kind == "check" then
-			local cb = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
-			cb:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
-			local label = cb.Text or cb:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-			if not cb.Text then label:SetPoint("LEFT", cb, "RIGHT", 4, 0) end
-			label:SetText(item.label)
-			cb:SetScript("OnClick", function(self) Options:Set(item.key, self:GetChecked() and true or false, item.onSet) end)
-			cb:SetScript("OnEnter", function(self) ShowTip(self, item) end)
-			cb:SetScript("OnLeave", GameTooltip_Hide)
-			controls[#controls + 1] = { item = item, frame = cb, Update = function(c)
-				c.frame:SetChecked(CP.settings[item.key] and true or false)
-			end }
-			y = y - ROW_H
-		else
-			local label = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-			label:SetPoint("TOPLEFT", parent, "TOPLEFT", x + 6, y - 6)
-			label:SetWidth(LABEL_W - (x - 12))
-			label:SetJustifyH("LEFT")
-			label:SetText(item.label)
-			if item.kind == "choice" then
-				local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
-				b:SetSize(CONTROL_W, 22)
-				b:SetPoint("TOPLEFT", parent, "TOPLEFT", 12 + LABEL_W + 8, y - 2)
-				Call(b, "RegisterForClicks", "LeftButtonUp", "RightButtonUp")
-				b:SetScript("OnClick", function(self, button)
-					local _, at, list = Current(item)
-					if #list == 0 then return end
-					local step = button == "RightButton" and -1 or 1
-					local nextAt = (at - 1 + step) % #list + 1
-					Options:Set(item.key, list[nextAt][1], item.onSet)
-					ShowTip(self, item)
-				end)
-				b:SetScript("OnEnter", function(self) ShowTip(self, item) end)
-				b:SetScript("OnLeave", GameTooltip_Hide)
-				controls[#controls + 1] = { item = item, frame = b, label = label, Update = function(c)
-					c.frame:SetText((Current(item)))
-				end }
-			else -- percent: stored as a fraction, shown as a whole percent with - and + buttons
-				local minus = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
-				minus:SetSize(26, 22)
-				minus:SetPoint("TOPLEFT", parent, "TOPLEFT", 12 + LABEL_W + 8, y - 2)
-				minus:SetText("-")
-				local value = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-				value:SetPoint("LEFT", minus, "RIGHT", 8, 0)
-				value:SetWidth(40)
-				local plus = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
-				plus:SetSize(26, 22)
-				plus:SetPoint("LEFT", minus, "RIGHT", 56, 0)
-				plus:SetText("+")
-				local function Percent() return math.floor((CP.settings[item.key] or 0) * 100 + 0.5) end
-				local function Step(d)
-					local p = math.max(item.min, math.min(item.max, Percent() + d))
-					Options:Set(item.key, p / 100)
-				end
-				minus:SetScript("OnClick", function() Step(-1) end)
-				plus:SetScript("OnClick", function() Step(1) end)
-				for _, b in ipairs({ minus, plus }) do
-					b:SetScript("OnEnter", function(self) ShowTip(self, item) end)
-					b:SetScript("OnLeave", GameTooltip_Hide)
-				end
-				controls[#controls + 1] = { item = item, frame = minus, plus = plus, value = value, Update = function(c)
-					c.value:SetText(string.format("%d%%", Percent()))
-				end }
+-- A dropdown: the game's Options dropdown (WowStyle2DropdownTemplate) as a frame of CraftProfit's, without
+-- the < > buttons next to it (those step through the values). Its menu is built by the menu system inside
+-- securecallfunction, so it marks nothing of the game's as ours. Without that template (another client, the
+-- test harness): a button that opens a plain list of the choices under it.
+local function Dropdown(parent, item)
+	local ok, dd = pcall(CreateFrame, "DropdownButton", nil, parent, "WowStyle2DropdownTemplate")
+	if ok and dd and type(dd.SetupMenu) == "function" then
+		dd:SetWidth(DROPDOWN_W)
+		dd:SetupMenu(function(_, root)
+			local choices = Options:Choices(item)
+			-- a long list (every TSM price source) scrolls instead of running off the screen
+			if #choices > MENU_ROWS then Call(root, "SetScrollMode", MENU_ROWS * 20) end
+			for _, c in ipairs(choices) do
+				root:CreateRadio(c[2], function() return Same(item, CP.settings[item.key], c[1]) end,
+					function() Options:Set(item.key, c[1], item.onSet) end, c[1])
 			end
-			y = y - ROW_H
+		end)
+		dd.cpUpdate = function(self)
+			-- shown only while no choice matches the stored value (a percent typed with /cf cut 4.5)
+			Call(self, "SetDefaultText", (Options:Current(item)))
+			Call(self, "GenerateMenu")
+		end
+		return dd
+	end
+
+	local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+	b:SetSize(DROPDOWN_W, 24)
+	local list = CreateFrame("Frame", nil, b, "BackdropTemplate")
+	list:Hide()
+	Call(list, "SetFrameStrata", "FULLSCREEN_DIALOG")
+	Call(list, "SetBackdrop", { bgFile = "Interface\\Tooltips\\UI-Tooltip-Background", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+		tile = true, tileSize = 16, edgeSize = 14, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
+	Call(list, "SetBackdropColor", 0.05, 0.05, 0.05, 0.95)
+	list:SetPoint("TOPLEFT", b, "BOTTOMLEFT", 0, -2)
+	list.rows = {}
+	b.cpList = list
+	b:SetScript("OnClick", function()
+		if list:IsShown() then list:Hide() return end
+		local choices = Options:Choices(item)
+		for i, c in ipairs(choices) do
+			local r = list.rows[i]
+			if not r then
+				r = CreateFrame("Button", nil, list)
+				r:SetSize(DROPDOWN_W - 8, 20)
+				r:SetPoint("TOPLEFT", list, "TOPLEFT", 4, -4 - (i - 1) * 20)
+				r.Text = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+				r.Text:SetPoint("LEFT", r, "LEFT", 6, 0)
+				local hl = r:CreateTexture(nil, "HIGHLIGHT")
+				hl:SetColorTexture(1, 1, 1, 0.1)
+				Call(hl, "SetAllPoints", r)
+				list.rows[i] = r
+			end
+			r.Text:SetText((Same(item, CP.settings[item.key], c[1]) and "|cffffd100" or "") .. c[2])
+			r:SetScript("OnClick", function()
+				list:Hide()
+				Options:Set(item.key, c[1], item.onSet)
+			end)
+			r:Show()
+		end
+		for i = #choices + 1, #list.rows do list.rows[i]:Hide() end
+		list:SetSize(DROPDOWN_W, #choices * 20 + 8)
+		list:Show()
+	end)
+	b.cpUpdate = function(self) self:SetText((Options:Current(item))) end
+	return b
+end
+
+-- A checkbox with the game's Options art (SettingsCheckboxTemplate's textures on a plain CheckButton: that
+-- template's own code expects a Settings row around it).
+local function Checkbox(parent)
+	local cb = CreateFrame("CheckButton", nil, parent)
+	cb:SetSize(30, 29)
+	Call(cb, "SetNormalAtlas", "checkbox-minimal", true)
+	Call(cb, "SetPushedAtlas", "checkbox-minimal", true)
+	Call(cb, "SetCheckedTexture", "checkmark-minimal")
+	Call(cb, "SetDisabledCheckedTexture", "checkmark-minimal-disabled")
+	for _, get in ipairs({ "GetCheckedTexture", "GetDisabledCheckedTexture" }) do
+		local ok, tex = Call(cb, get)
+		if ok and tex then Call(tex, "SetAtlas", get == "GetCheckedTexture" and "checkmark-minimal" or "checkmark-minimal-disabled", true) end
+	end
+	return cb
+end
+
+-- Builds the rows into parent (a scroll child). Returns a function that brings them up to date and lays them
+-- out again (rows whose `shown` says no are left out and the rest move up).
+function Options:Build(parent)
+	local controls, elements = {}, {}
+	for _, item in ipairs(self:Spec()) do
+		if item.kind == "header" then
+			-- like the Options window's section headers: white, large, 45 high
+			local h = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
+			h:SetJustifyH("LEFT")
+			h:SetText(item.label)
+			elements[#elements + 1] = { header = h }
+		else
+			-- the row: hover the name for the explanation, like the game's rows
+			local row = CreateFrame("Frame", nil, parent)
+			row:SetSize(ROW_W, ROW_H)
+			row:EnableMouse(true)
+			local function Enter(owner) ShowTip(owner, item) end
+			row:SetScript("OnEnter", function(self) Enter(self) end)
+			row:SetScript("OnLeave", GameTooltip_Hide)
+
+			local indent = item.sub and SUB or 0
+			local label = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+			label:SetPoint("LEFT", row, "LEFT", LABEL_X + indent, 0)
+			label:SetPoint("RIGHT", row, "LEFT", CONTROL_X - 8, 0)
+			label:SetJustifyH("LEFT")
+			Call(label, "SetWordWrap", false)
+			label:SetText(item.label)
+
+			local control
+			if item.kind == "check" then
+				control = Checkbox(row)
+				control:SetPoint("LEFT", row, "LEFT", CONTROL_X, 0)
+				control:SetScript("OnClick", function(self) Options:Set(item.key, self:GetChecked() and true or false, item.onSet) end)
+				control.cpUpdate = function(self) self:SetChecked(CP.settings[item.key] and true or false) end
+			else
+				control = Dropdown(row, item)
+				-- left edge in line with the checkboxes
+				control:SetPoint("LEFT", row, "LEFT", CONTROL_X + 4, 0)
+			end
+			Call(control, "HookScript", "OnEnter", function(self) Enter(self) end)
+			Call(control, "HookScript", "OnLeave", GameTooltip_Hide)
+			local c = { item = item, frame = control, label = label, row = row }
+			controls[#controls + 1] = c
+			elements[#elements + 1] = { control = c }
 		end
 	end
-	parent:SetHeight(-y + 8)
+	self.controls = controls
+
+	local function Layout()
+		local y, first = 0, true
+		for _, e in ipairs(elements) do
+			if e.header then
+				e.header:ClearAllPoints()
+				e.header:SetPoint("TOPLEFT", parent, "TOPLEFT", PAD + 7, y - (first and 4 or 16))
+				y = y - (first and 33 or 45)
+				first = false
+			else
+				local c = e.control
+				local shown = Options:IsShown(c.item)
+				c.row:SetShown(shown)
+				if shown then
+					c.row:ClearAllPoints()
+					c.row:SetPoint("TOPLEFT", parent, "TOPLEFT", PAD, y)
+					y = y - ROW_H
+				end
+			end
+		end
+		parent:SetHeight(-y + 8)
+	end
+
 	return function()
+		Layout()
 		for _, c in ipairs(controls) do
-			c:Update()
-			local on = not c.item.enabled or c.item.enabled()
-			c.frame:SetEnabled(on)
-			if c.plus then c.plus:SetEnabled(on) end
-			if c.label then c.label:SetTextColor(on and 1 or 0.5, on and 1 or 0.5, on and 1 or 0.5) end
+			if c.row:IsShown() then
+				c.frame:cpUpdate()
+				local on = Options:IsEnabled(c.item)
+				c.frame:SetEnabled(on)
+				c.label:SetFontObject(on and "GameFontNormal" or "GameFontDisable")
+			end
 		end
 	end
 end
@@ -260,13 +424,20 @@ function Options:MakePage(frame, top)
 	scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", 4, top or -4)
 	scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -28, 6)
 	local content = CreateFrame("Frame", nil, scroll)
-	content:SetSize(12 + LABEL_W + 8 + CONTROL_W + 12, 400)
+	content:SetSize(self.PAGE_W, 400)
 	Call(scroll, "SetScrollChild", content)
-	local refresh = self:Build(content)
-	frame:HookScript("OnShow", refresh)
+	-- built the first time it is shown, not at login: by then every addon is set up (TSM's price sources
+	-- among them), so what the page offers is what is installed
+	local refresh
+	local function Ready()
+		if not refresh then refresh = self:Build(content) end
+		refresh()
+	end
+	frame:HookScript("OnShow", Ready)
 	self.refreshers = self.refreshers or {}
-	self.refreshers[#self.refreshers + 1] = function() if frame:IsShown() then refresh() end end
-	refresh()
+	self.refreshers[#self.refreshers + 1] = function() if refresh and frame:IsShown() then refresh() end end
+	if frame:IsShown() then Ready() end
+	frame.cpReady = Ready
 	return frame
 end
 
@@ -283,10 +454,18 @@ function Options:Setup()
 	local ok, err = pcall(function()
 		local page = CP:HideFromGamepad(CreateFrame("Frame", "CraftProfitOptionsPage"))
 		page:Hide()
+		-- the header of the game's own Options pages: huge white title, the divider line under it
 		local title = page:CreateFontString(nil, "OVERLAY", "GameFontHighlightHuge")
-		title:SetPoint("TOPLEFT", page, "TOPLEFT", 12, -10)
+		title:SetPoint("TOPLEFT", page, "TOPLEFT", 7, -22)
+		title:SetJustifyH("LEFT")
 		title:SetText("CraftProfit")
-		self:MakePage(page, -40)
+		local version = page:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+		version:SetPoint("BOTTOMLEFT", title, "BOTTOMRIGHT", 8, 2)
+		version:SetText(CP.version and ("v" .. CP.version) or "")
+		local divider = page:CreateTexture(nil, "ARTWORK")
+		Call(divider, "SetAtlas", "Options_HorizontalDivider", true)
+		divider:SetPoint("TOP", page, "TOP", 0, -50)
+		self:MakePage(page, -56)
 		page.name = "CraftProfit"
 		local category = Settings.RegisterCanvasLayoutCategory(page, "CraftProfit")
 		Settings.RegisterAddOnCategory(category)
@@ -309,7 +488,7 @@ function Options:Open()
 		f = f or CreateFrame("Frame", "CraftProfitOptionsWindow", UIParent)
 		f:Hide() -- a new frame starts shown; the toggle below opens it
 		CP:HideFromGamepad(f)
-		f:SetSize(12 + LABEL_W + 8 + CONTROL_W + 12 + 36, 560)
+		f:SetSize(self.PAGE_W + 36, 600)
 		f:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
 		Call(f, "SetFrameStrata", "DIALOG")
 		Call(f, "SetMovable", true)
@@ -324,11 +503,14 @@ function Options:Open()
 			f.CloseButton = CreateFrame("Button", nil, f, "UIPanelCloseButton")
 			f.CloseButton:SetPoint("TOPRIGHT", f, "TOPRIGHT", -4, -4)
 		end
-		self:MakePage(f, -28)
+		self:MakePage(f, -30)
 		self.window = f
 	end
 	self.window:SetShown(not self.window:IsShown())
 end
 
-CP:On("SETTINGS_CHANGED", function() Options:Refresh() end)
+-- after the click that changed it has finished: a dropdown rebuilds its menu in Refresh
+CP:On("SETTINGS_CHANGED", function()
+	if C_Timer and C_Timer.After then C_Timer.After(0, function() Options:Refresh() end) else Options:Refresh() end
+end)
 CP:RegisterEvent("PLAYER_LOGIN", function() Options:Setup() end)

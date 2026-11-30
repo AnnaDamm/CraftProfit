@@ -50,6 +50,9 @@ can skip the scan. Pick a specific source in the options or with `/cf source`.
   page a line under the quantity box says how many the list still needs. `/cf shop` prints the list, `/cf shop clear` empties it.
 - **Item tooltips**: the auction price CraftProfit uses for an item, where it comes from and how old it is.
   Items read by the depth scan also show their **depth value** (see below). Turn it off with `/cf tooltip`.
+  Options > Tooltips has a switch for every line (title, auction price, scan age, depth value, own scan
+  price, normal price, cheap or high now, break-even, stack totals), and **Show more only while holding**:
+  pick Shift, Ctrl or Alt and the tooltip shows only the auction price until you hold that key.
   Over a stack in your bags, hold **Shift** to see every price as the total for the whole stack.
 - **Depth value**: the lowest buyout is easy to fake. One listing at 2s in front of 500 at 50s makes it 2s.
   The depth value is the average price of the cheapest 20% of what is listed (at most 1,000 units, at least
@@ -84,6 +87,7 @@ The older `/cp` still works for every command.
 /cf status           price source, scan data and settings
 /cf options          open the settings window (also under Options > AddOns > CraftProfit)
 /cf source <name>    auto | craftprofit | auctionator | tsm
+/cf tsm sale|cost|sold <string>   any TSM price string for sale price, reagent cost, sold per day
 /cf sort             toggle sort by profit
 /cf profit           toggle listing only profitable crafts
 /cf tag <mode>       profit | margin | both
@@ -110,8 +114,12 @@ The older `/cp` still works for every command.
 | `auctionator` | Auctionator's scan database (run a Full Scan in Auctionator) |
 | `tsm` | TradeSkillMaster price sources (`DBMarket` etc. need TSM data for your realm) |
 
-With TSM installed, the options have **TSM sale price** and **TSM reagent cost** (default
-`DBMarket` and `min(DBMarket, VendorBuy)`). They can be changed while TSM is the price source in use.
+With TSM installed, the options have **TSM sale price**, **TSM reagent cost** and **TSM sold per day**
+(default `DBMarket`, `min(DBMarket, VendorBuy)` and `DBRegionSoldPerDay`). Each lists every price source
+TSM offers, your own TSM custom sources included. They show while TSM is the price source in use.
+For any other TSM price string: `/cf tsm sale | cost | sold <string>`, for example
+`/cf tsm sale first(DBMinBuyout, DBMarket)` (TSM checks the string first; `/cf tsm sold off` uses
+CraftProfit's own scans for sold per day).
 
 ## Known limits
 
