@@ -513,6 +513,7 @@ local function DockFrame(p, form)
 		if ButtonFrameTemplate_HideButtonBar then pcall(ButtonFrameTemplate_HideButtonBar, f) end
 	end
 	if f.CloseButton then f.CloseButton:Hide() end
+	CP:HideFromGamepad(f)
 	if f.Inset then f.Inset:Hide() end -- the panel draws on the window's own background, like the output log
 	local title = (f.TitleContainer and f.TitleContainer.TitleText) or f.TitleText
 	if title then title:SetText(dockTitle) elseif f.SetTitle then pcall(f.SetTitle, f, dockTitle) end
@@ -845,7 +846,7 @@ local function LayoutPanel(p)
 end
 
 local function CreatePanel(form)
-	local p = CreateFrame("Frame", "CraftProfitPanel", form)
+	local p = CP:HideFromGamepad(CreateFrame("Frame", "CraftProfitPanel", form))
 	p:SetSize(PANEL_MAX_WIDTH, PANEL_HEIGHT)
 	p:SetFrameLevel(form:GetFrameLevel() + 5)
 
@@ -1338,6 +1339,9 @@ function UI:Setup()
 		UI:RefreshProfitList(dataProvider)
 	end)
 
+	-- Entries in the default Filter menu. The menu builds addon entries inside securecallfunction, so this does
+	-- not taint it. (FilterDropdown.menu <- CraftProfit in 0.5.15 reports came from the window rebuilding under
+	-- CraftProfit's recipe requests made from timers, see ProfitList Select; those are gone.)
 	if Menu and type(Menu.ModifyMenu) == "function" then
 		pcall(Menu.ModifyMenu, "MENU_PROFESSIONS_FILTER", function(_, rootDescription)
 			rootDescription:CreateDivider()

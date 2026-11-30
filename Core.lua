@@ -69,6 +69,18 @@ function CP:Color(hex, text)
 	return "|cff" .. hex .. tostring(text) .. "|r"
 end
 
+-- Keeps the game's controller navigation off one of CraftProfit's frames (and everything inside it). When
+-- the controller cursor landed on a CraftProfit button, the navigation code ran CraftProfit's scripts and
+-- from then on wrote the profession window's and action bar's gamepad state as CraftProfit's, which blocked
+-- SetPreferredGamepadInteractTarget and SpellStopCasting (0.5.14 / 0.5.15 reports). Blizzard's own marker
+-- stores the flag securely; it is refused in combat, so frames are marked when created (out of combat).
+function CP:HideFromGamepad(frame)
+	if frame and type(SmartNavigation_MarkFrameIgnored) == "function" then
+		pcall(SmartNavigation_MarkFrameIgnored, frame)
+	end
+	return frame
+end
+
 ---------------------------------------------------------------------------
 -- Pub/sub between modules
 ---------------------------------------------------------------------------
@@ -1207,6 +1219,9 @@ CP:RegisterEvent("PLAYER_LOGIN", function()
 	-- the console vault can show up a little after login: only complain if nothing arrived by then
 	local function ReportLoad()
 		local li = CP.loadInfo
+		-- prices from Auctionator or TSM: CraftProfit's own scan data is not needed, nothing to say
+		local def = CP.Sources:Resolve()
+		if def and def.key ~= "craftprofit" then return end
 		if li and not li.hadDB and not CP:GroupAdopted("CraftProfit") then
 			CP:Print("no saved data yet. Open the Auction House and click CraftProfit Scan to get prices (/cf for commands).")
 		elseif li and li.hadDB and li.prices == 0 then

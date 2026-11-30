@@ -38,6 +38,19 @@ function Blocked:Context()
 			if not owner then return nil end
 			return (owner.GetDebugName and owner:GetDebugName()) or (owner.GetName and owner:GetName())
 		end)) or "?"
+		-- an action bar button: what it does (two reports blocked a click on one with no other clue)
+		c.action = Plain(Try(function()
+			local owner = tip:GetOwner()
+			local slot = owner and (owner.action or (owner.GetAttribute and owner:GetAttribute("action")))
+			if type(slot) ~= "number" or not GetActionInfo then return nil end
+			local kind, id, subType = GetActionInfo(slot)
+			if not kind then return "empty slot " .. slot end
+			local name
+			if kind == "spell" and C_Spell and C_Spell.GetSpellName then name = C_Spell.GetSpellName(id)
+			elseif kind == "item" and C_Item and C_Item.GetItemNameByID then name = C_Item.GetItemNameByID(id)
+			elseif kind == "macro" and GetMacroInfo then name = GetMacroInfo(id) end
+			return string.format("%s %s%s%s", kind, tostring(id), (subType and subType ~= "") and ("/" .. tostring(subType)) or "", name and (" " .. name) or "")
+		end))
 		if CP.Tooltip and CP.Tooltip:ShowsItem(tip) then
 			c.item = Plain(Try(function()
 				local data = tip.GetPrimaryTooltipData and tip:GetPrimaryTooltipData()
@@ -86,17 +99,21 @@ function Blocked:Seen()
 end
 
 -- The code that was running when the call was refused: the game raises the event from inside the blocked
--- call, so the stack still holds the Blizzard functions that led to it. CraftProfit's own frames (this
--- handler) are left out, the rest is cut to STACK_FRAMES lines so the saved record stays small.
+-- call, so the stack still holds the functions that led to it. CraftProfit's frames above the blocked call
+-- (this handler, the event dispatch) are left out; below it they stay, so a call CraftProfit made itself
+-- names its caller ("UNKNOWN() blocked" from a pcall in 0.5.15 reports could not be placed without it).
+-- The rest is cut to STACK_FRAMES lines so the saved record stays small.
 local STACK_FRAMES, STACK_LINE = 10, 160
 
 function Blocked:Stack()
 	local raw = Try(function() return debugstack and debugstack(2, 30, 0) end)
 	if type(raw) ~= "string" then return nil end
-	local frames = {}
+	local frames, below = {}, false
 	for line in raw:gmatch("[^\r\n]+") do
 		line = line:gsub("^%s+", ""):gsub("Interface/AddOns/", ""):gsub("Interface\\AddOns\\", "")
-		if line ~= "" and not line:find(ADDON_NAME, 1, true) then
+		-- the blocked call: the first C frame that is not one of the pcalls the event dispatch runs handlers in
+		if line:find("^%[C%]") and not line:find("pcall'", 1, true) then below = true end
+		if line ~= "" and (below or not line:find(ADDON_NAME, 1, true)) then
 			if #line > STACK_LINE then line = line:sub(1, STACK_LINE) .. "..." end
 			frames[#frames + 1] = line
 			if #frames >= STACK_FRAMES then break end
@@ -141,7 +158,8 @@ function Blocked:Line(rec)
 	parts[#parts + 1] = string.format("v%s interface %s", tostring(rec.version), tostring(rec.build))
 	parts[#parts + 1] = rec.combat and "in combat" or "not in combat"
 	if rec.owner then
-		parts[#parts + 1] = "tooltip on " .. tostring(rec.owner) .. (rec.item and (" (item " .. tostring(rec.item) .. ")") or " (not an item)")
+		local what = rec.item and ("item " .. tostring(rec.item)) or (rec.action and ("action: " .. tostring(rec.action))) or "not an item"
+		parts[#parts + 1] = "tooltip on " .. tostring(rec.owner) .. " (" .. what .. ")"
 	else
 		parts[#parts + 1] = "no tooltip"
 	end
@@ -379,25 +397,113 @@ end
 -- the way to a protected call blocks it; the field walk above never sees those. nil when there are none.
 local GLOBAL_KEYS, GLOBAL_LIST = 200000, 12
 
+-- Tooltip lines (GameTooltipTextLeft12 ...) are created by whoever adds the line first; Blizzard code does not
+-- read them on the way to a protected call, so they are counted, not listed.
+local function TooltipLine(k)
+	return k:find("TooltipTextLeft%d+$") ~= nil or k:find("TooltipTextRight%d+$") ~= nil
+end
+
 function Blocked:GlobalTaint()
 	local check = issecurevariable
 	if type(check) ~= "function" then return nil end
-	local names, n = {}, 0
+	local names, n, lines = {}, 0, 0
 	local ok = pcall(function()
 		for k in pairs(_G) do
 			n = n + 1
 			if n > GLOBAL_KEYS then break end
 			if type(k) == "string" and not k:find("^CraftProfit") and not k:find("^SLASH_CRAFTPROFIT") then
 				local ok2, secure, who = pcall(check, k)
-				if ok2 and not secure and who == ADDON_NAME then names[#names + 1] = k end
+				if ok2 and not secure and who == ADDON_NAME then
+					if TooltipLine(k) then lines = lines + 1 else names[#names + 1] = k end
+				end
 			end
 		end
 	end)
-	if not ok or #names == 0 then return nil end
+	if not ok or (#names == 0 and lines == 0) then return nil end
 	table.sort(names)
 	local more = #names - GLOBAL_LIST
 	if more > 0 then for i = #names, GLOBAL_LIST + 1, -1 do names[i] = nil end end
-	return table.concat(names, ", ") .. (more > 0 and string.format(" (and %d more)", more) or "")
+	local out = table.concat(names, ", ") .. (more > 0 and string.format(" (and %d more)", more) or "")
+	if lines > 0 then out = out .. (#names > 0 and "; " or "") .. string.format("%d tooltip lines", lines) end
+	return out
+end
+
+-- The bag item buttons: a click on one reads its bagID on the way to UseContainerItem. Blizzard sets it when
+-- the bags open; if they open while the game counts the running code as an addon's, the buttons keep an
+-- addon-written bagID until a reload and using items from the bags is blocked. The field walk does not reach
+-- the buttons (they sit in a numbered list), so they are checked here. nil when there are none.
+local BAG_FRAMES = 13
+local BAG_KEYS = { "bagID", "containerFrame" }
+
+function Blocked:BagButtons()
+	local check = issecurevariable
+	if type(check) ~= "function" then return nil end
+	local frames = { { "ContainerFrameCombinedBags", Try(function() return ContainerFrameCombinedBags end) } }
+	for i = 1, BAG_FRAMES do frames[#frames + 1] = { "ContainerFrame" .. i, Try(function() return _G["ContainerFrame" .. i] end) } end
+	local total, bad, where, who, lists = 0, 0, {}, {}, {}
+	for _, fr in ipairs(frames) do
+		local f = fr[2]
+		if type(f) == "table" then
+			local okList, secureList, byList = pcall(check, f, "Items")
+			if okList and not secureList then lists[#lists + 1] = fr[1] .. ".Items <- " .. tostring(Plain(byList) or "?") end
+			local items = Try(function() return rawget(f, "Items") end)
+			if type(items) == "table" then
+				for _, b in ipairs(items) do
+					if type(b) == "table" then
+						total = total + 1
+						for _, key in ipairs(BAG_KEYS) do
+							local ok, secure, by = pcall(check, b, key)
+							if ok and not secure then
+								bad = bad + 1
+								where[fr[1]] = (where[fr[1]] or 0) + 1
+								local tag = tostring(Plain(by) or "?") .. " " .. key
+								who[tag] = (who[tag] or 0) + 1
+								break
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	if total == 0 and #lists == 0 then return nil end
+	if bad == 0 and #lists == 0 then return string.format("bag buttons: %d checked, none addon-written", total) end
+	local function Join(t)
+		local out = {}
+		for k, v in pairs(t) do out[#out + 1] = string.format("%s %d", k, v) end
+		table.sort(out)
+		return table.concat(out, ", ")
+	end
+	local out = string.format("bag buttons: %d of %d addon-written", bad, total)
+	if bad > 0 then out = out .. " (" .. Join(who) .. "; in " .. Join(where) .. ")" end
+	if #lists > 0 then out = out .. "; " .. table.concat(lists, ", ") end
+	return out
+end
+
+-- CraftProfit's own entries, one line per window part (AuctionHouseFrame.BuyDialog.* (8 fields)): the parts are
+-- what matter, and a hundred single fields left no room for the rest of the report. A part with a single
+-- field keeps its full line.
+local function Grouped(entries)
+	local groups, order, rest = {}, {}, {}
+	for _, e in ipairs(entries) do
+		if e.rank == 0 then
+			local path = e.line:match("^(.-)  <%- ") or e.line
+			local key = path:match("^([^.]+%.[^.]+)") or path
+			if not groups[key] then
+				groups[key] = { n = 0, first = e.line }
+				order[#order + 1] = key
+			end
+			groups[key].n = groups[key].n + 1
+		else
+			rest[#rest + 1] = e
+		end
+	end
+	local lines = {}
+	for _, key in ipairs(order) do
+		local g = groups[key]
+		lines[#lines + 1] = g.n > 1 and string.format("%s.* (%d fields)  <- %s", key, g.n, ADDON_NAME) or g.first
+	end
+	return lines, rest
 end
 
 function Blocked:TaintSummary()
@@ -428,13 +534,20 @@ function Blocked:TaintSummary()
 		if a.rank ~= b.rank then return a.rank < b.rank end
 		return a.i < b.i
 	end)
-	local lines = {}
-	for i = 1, math.min(#entries, SUMMARY_LINES) do lines[i] = entries[i].line end
+	local lines, rest = Grouped(entries)
+	local shown = 0
+	for i = 1, #rest do
+		if #lines >= SUMMARY_LINES then break end
+		lines[#lines + 1] = rest[i].line
+		shown = i
+	end
 	local globals = self:GlobalTaint()
-	if #lines == 0 and not globals then return nil end
+	local bags = self:BagButtons()
+	if #lines == 0 and not globals and not bags then return nil end
 	local out = "addon-written fields (" .. (counts or "none") .. "):" .. (#lines > 0 and ("\n" .. table.concat(lines, "\n")) or "")
 	if globals then out = "globals written by CraftProfit: " .. globals .. "\n" .. out end
-	if #entries > #lines then out = out .. string.format("\n(and %d more)", #entries - #lines) end
+	if bags then out = bags .. "\n" .. out end
+	if #rest > shown then out = out .. string.format("\n(and %d more)", #rest - shown) end
 	if #out > SUMMARY_CHARS then out = out:sub(1, SUMMARY_CHARS) .. "..." end
 	return out
 end

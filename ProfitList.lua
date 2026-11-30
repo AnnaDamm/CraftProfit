@@ -46,6 +46,23 @@ function List:Active()
 	return s and (s.sortByProfit or s.profitableOnly) and true or false
 end
 
+-- Someone else's list in the window: a linked profession from chat, a guild member's, an NPC's. A click on our
+-- list asks the game to open the recipe, and the game opens it in the player's OWN profession, so our list
+-- steps aside there and the default list handles the clicks. Unknown (no API): not external.
+local EXTERNAL = { "IsTradeSkillLinked", "IsTradeSkillGuild", "IsTradeSkillGuildMember", "IsNPCCrafting" }
+
+function List:External()
+	local T = C_TradeSkillUI
+	if not T then return false end
+	for _, name in ipairs(EXTERNAL) do
+		if type(T[name]) == "function" then
+			local ok, yes = pcall(T[name])
+			if ok and yes then return true end
+		end
+	end
+	return false
+end
+
 ---------------------------------------------------------------------------
 -- Model: Blizzard's tree -> our rows (read only)
 ---------------------------------------------------------------------------
@@ -262,103 +279,32 @@ function List:Open(recipeID)
 	return true
 end
 
--- Requests that could not be made yet (a click while the window was rebuilding, the first request after the
--- window opened) are made as soon as the game takes them, for a few seconds at most.
-local PUMP_STEP, PUMP_SECONDS, WANTED_SECONDS = 0.25, 12, 3
-
-function List:Pump()
-	local now = GetTime and GetTime() or 0
-	local w = self.wanted
-	if w then
-		local ok, later = self:Open(w.id)
-		if ok then
-			self.wanted = nil
-		elseif not later or now - w.at > WANTED_SECONDS then
-			-- it will not happen: the highlight goes back to the recipe the form shows
-			self.wanted = nil
-			if self.pending == w.id then self.pending = nil end
-			self:Draw()
-		end
-	end
-	self:Settle()
-	if (not self.wanted and not self.warm) or now - (self.pumpAt or now) > PUMP_SECONDS then
-		self.warm = nil
-		if self.pump then self.pump:Cancel() end
-		self.pump = nil
-	end
-end
-
-function List:StartPump()
-	self.pumpAt = GetTime and GetTime() or 0
-	if self.pump or not (C_Timer and C_Timer.NewTicker) then return end
-	self.pump = C_Timer.NewTicker(PUMP_STEP, function() List:Pump() end)
-end
-
 -- A click: the default UI handles the game's answer and selects the recipe.
+-- Requests to the game go out from a click and nothing else. 0.5.13 to 0.5.16 also made them from timers (a
+-- click that came while the window was rebuilding was retried, the first recipe of a filtered list was opened
+-- when the window showed a hidden one, the child line was chosen as soon as the window was ready): the game
+-- blocked those ("UNKNOWN() blocked" right after the window opened, called from CraftProfit's pcall), and
+-- the automatic opening could keep the window rebuilding until it closed. A click that comes while the window
+-- is rebuilding does nothing; the next click works.
 function List:Select(recipeID)
-	if not recipeID then return end
-	local ok, later = self:Open(recipeID)
-	if not ok and not later then return false end
+	if not recipeID or self:External() then return false end
+	self:Prime(recipeID)
+	local ok = self:Open(recipeID)
+	if not ok then return false end
 	self.pending = recipeID -- highlighted at once; the form's own selection takes over when it arrives
 	self.pendingAt = GetTime and GetTime() or 0
-	if ok then
-		self.wanted = nil
-	else
-		-- the window is busy rebuilding: the click is not lost, the request follows in a moment
-		self.wanted = { id = recipeID, at = self.pendingAt }
-		self:StartPump()
-	end
 	self:Draw()
 	return true
 end
 
--- Keeps the form on a recipe our list shows. The default UI selects the first recipe of ITS list when the
--- window opens; with "Profitable only" that one may be hidden here, and the form would show a recipe the list
--- does not have. Then the first recipe of our list is opened instead (once per such recipe, so a request the
--- game does not answer is not repeated). Also, right after the window opened, the profession's line is chosen
--- (see Prime), so the first click does not have to wait.
-function List:Settle()
-	if not (self.frame and self.frame:IsShown()) or self.pending or self.wanted then return end
-	local selected = self:SelectedRecipe()
-	if not selected then return end
-	if not (self.recipeSet and self.recipeSet[selected]) then
-		-- not while the window is switching: then both the form's recipe and our list may be the old ones
-		if self.firstRecipe and self.autoFor ~= selected and self:Select(self.firstRecipe) then
-			self.autoFor = selected
-			self.warm = nil
-		end
-		return
-	end
-	self.autoFor = nil
-	-- `priming`: the game may rebuild the window while the line is being chosen, which leads back here
-	if self.warm and not self.priming then
-		self.priming = true
-		local done = self:Prime(selected)
-		self.priming = nil
-		if done then self.warm = nil end
-	end
-end
-
--- Settle on the next frame, never from inside the default UI's own rebuild: what Settle asks the game for makes
--- the default UI rebuild its window, and from inside a rebuild that would start the next one before the first
--- has finished (seen as "C stack overflow" when switching professions).
-function List:SettleSoon()
-	if self.settleQueued then return end
-	if not (C_Timer and C_Timer.After) then return self:Settle() end
-	self.settleQueued = true
-	C_Timer.After(0, function()
-		List.settleQueued = nil
-		List:Settle()
-	end)
-end
-
--- Makes the first click after the window opened as fast as the later ones.
+-- Makes the first click after the window opened as fast as the later ones. Done from that click, right
+-- before the recipe is asked for.
 -- On this client the window opens on the profession itself (skill line 197 for Tailoring) with no "child"
 -- line chosen, while the game answers OpenRecipe with the recipe's child line (2948). The default UI then
 -- finds the two do not match, treats the answer as one for another profession and keeps it until the next
 -- recipe list update, which can be ten seconds away; handling that answer is also what finally chooses the
--- child line, so every later answer is acted on at once. Choosing the line here, with the game's own function
--- and as soon as the window is ready, skips that wait. Returns false while it cannot be done yet.
+-- child line, so every later answer is acted on at once. Choosing the line first, with the game's own function,
+-- skips that wait. Returns false while it cannot be done yet.
 List.childLine = {} -- base profession -> child line, as the game's answers gave it (this session)
 
 function List:Prime(recipeID)
@@ -478,7 +424,7 @@ function List:Ensure()
 	if self.frame then return self.frame end
 	local _, list, scrollBox = Blizzard()
 	if not scrollBox then return nil end
-	local f = CreateFrame("Frame", "CraftProfitList", list)
+	local f = CP:HideFromGamepad(CreateFrame("Frame", "CraftProfitList", list))
 	f:SetPoint("TOPLEFT", scrollBox, "TOPLEFT", 0, 0)
 	f:SetPoint("BOTTOMRIGHT", scrollBox, "BOTTOMRIGHT", 0, 0)
 	f:EnableMouse(true) -- clicks must not reach Blizzard's rows underneath
@@ -922,7 +868,7 @@ function List:Refresh(dataProvider)
 
 	-- off, or Blizzard has nothing to list (its own "no results" text shows): Blizzard's list as it is
 	local empty = not dataProvider or (type(dataProvider.IsEmpty) == "function" and dataProvider:IsEmpty())
-	if not self:Active() or empty then
+	if not self:Active() or empty or self:External() then
 		self.rows = {}
 		if self.frame then self.frame:Hide() end
 		if self.covered then self:Cover(false) end
@@ -955,7 +901,6 @@ function List:Refresh(dataProvider)
 		end
 	end
 	self:Draw()
-	self:SettleSoon()
 	return true
 end
 
@@ -968,13 +913,6 @@ end)
 CP:On("FORM_INIT", function()
 	if not (List.frame and List.frame:IsShown()) then return end
 	List:Draw()
-	List:SettleSoon()
-end)
--- The window opened. Nothing else may happen before the first click (the list is usually built before this
--- event), so the first request is made from here, as soon as the window is ready to take it.
-CP:RegisterEvent("TRADE_SKILL_SHOW", function()
-	List.warm = true
-	List:StartPump()
 end)
 
 -- /cf debug: when the game answers a request and when the window gets its next list update. The first answer

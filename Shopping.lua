@@ -170,30 +170,61 @@ end
 ---------------------------------------------------------------------------
 -- Auction House search
 ---------------------------------------------------------------------------
+-- Searches go straight to C_AuctionHouse. Blizzard's browse list registers for the result events when it
+-- loads, so the results show up there (cheapest first) without CraftProfit touching the AH window itself.
+-- Calling the window's own functions (switching its tab, typing into its search box, resetting its list,
+-- setting the buy quantity) made the game count those parts of the window as written by CraftProfit, and
+-- that later blocked using items from the bags (0.5.14 / 0.5.15 reports). The results show on the Buy tab.
 
-local function ShowBuyTab(ah)
+-- true when the AH is on a page other than Buy (results land in the Buy tab's list, out of sight)
+local function OffBuyTab(ah)
 	local modes = AuctionHouseFrameDisplayMode
-	if modes and modes.Buy and ah.displayMode ~= modes.Buy and type(ah.SetDisplayMode) == "function" then
-		pcall(ah.SetDisplayMode, ah, modes.Buy)
-	end
+	return modes and modes.Buy and ah.displayMode and ah.displayMode ~= modes.Buy and true or false
 end
 
--- Searches the AH for one item through Blizzard's own search bar (so results, sorting and buying work
--- exactly as when you type the name). Returns true when the search was started.
+local function SearchKeys(keys)
+	local api = C_AuctionHouse and C_AuctionHouse.SearchForItemKeys
+	if not api or #keys == 0 then return false end
+	local sorts = {}
+	if Enum and Enum.AuctionHouseSortOrder then
+		sorts = { { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } }
+	end
+	local ok, err = pcall(api, keys, sorts)
+	if not ok then CP:Debug("SearchForItemKeys failed: %s", tostring(err)) end
+	return ok
+end
+
+local function SearchName(name)
+	if not (name and C_AuctionHouse and C_AuctionHouse.SendBrowseQuery) then return false end
+	local sorts = {}
+	if Enum and Enum.AuctionHouseSortOrder then
+		sorts = { { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } }
+	end
+	local ok, err = pcall(C_AuctionHouse.SendBrowseQuery, { searchString = name, sorts = sorts, filters = {}, itemClassFilters = {} })
+	if not ok then CP:Debug("SendBrowseQuery failed: %s", tostring(err)) end
+	return ok
+end
+
+local function AfterSearch(ah)
+	if OffBuyTab(ah) then CP:Print("Open the Buy tab to see the results.") end
+	if Shop.frame then Shop:Refresh() end
+end
+
+-- Searches the AH for one item. Returns true when the search was started.
 function Shop:Search(itemID)
 	local ah = AuctionHouseFrame
 	if not (ah and ah:IsShown()) then return false end
-	local name = ItemName(itemID)
-	local bar = ah.SearchBar
-	local box = bar and bar.SearchBox
-	if not (name and box and type(box.SetText) == "function" and type(bar.StartSearch) == "function") then return false end
-	ShowBuyTab(ah) -- the search bar lives on the Buy tab; leave a buy/sell page first
-	box:SetText(name)
-	local ok = pcall(bar.StartSearch, bar)
+	if CP.Scanner and CP.Scanner.running then
+		CP:Print("Wait for the CraftProfit scan to finish, then search again.")
+		return false
+	end
+	local key = CP.Scanner and CP.Scanner:GetItemKey(itemID)
+	local ok = key and SearchKeys({ key }) or SearchName(ItemName(itemID))
+	if not ok then return false end
 	self.lastSearched = itemID
 	self.searchedAll = false
-	if self.frame then self:Refresh() end
-	return ok
+	AfterSearch(ah)
+	return true
 end
 
 -- The AH items still to buy (vendor items and finished ones left out).
@@ -216,8 +247,7 @@ function Shop:SearchAll()
 	end
 	local todo = self:ToBuy()
 	if #todo == 0 then return nil end
-	local api = C_AuctionHouse and C_AuctionHouse.SearchForItemKeys
-	if not api then
+	if not (C_AuctionHouse and C_AuctionHouse.SearchForItemKeys) then
 		-- client without multi-item search: search the first item by name
 		return self:Search(todo[1].itemID) and 1 or nil
 	end
@@ -227,21 +257,12 @@ function Shop:SearchAll()
 		if key then keys[#keys + 1] = key end
 	end
 	if #keys == 0 then return nil end
-	ShowBuyTab(ah)
-	local results = ah.BrowseResultsFrame
-	if results and type(results.Reset) == "function" then pcall(results.Reset, results) end
-	local sorts = {}
-	if Enum and Enum.AuctionHouseSortOrder then
-		sorts = { { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } }
-	end
-	local ok, err = pcall(api, keys, sorts)
-	if not ok then
-		CP:Debug("SearchForItemKeys failed: %s", tostring(err))
+	if not SearchKeys(keys) then
 		return self:Search(todo[1].itemID) and 1 or nil
 	end
 	self.lastSearched = nil
 	self.searchedAll = true
-	if self.frame then self:Refresh() end
+	AfterSearch(ah)
 	return #keys
 end
 
@@ -466,6 +487,7 @@ local function CreateWindow()
 		f.CloseButton = CreateFrame("Button", nil, f, "UIPanelCloseButton")
 		f.CloseButton:SetPoint("TOPRIGHT", -4, -4)
 	end
+	CP:HideFromGamepad(f)
 	if f.Inset and f.Inset.Hide then f.Inset:Hide() end
 	local height = -LIST_TOP + HEADER_H + ROWS * ROW_H + 8 + FOOTER_H
 	f:SetSize(WIDTH, height)
@@ -625,7 +647,7 @@ function Shop:UpdateToggle()
 	local ah = AuctionHouseFrame
 	if not ah then return end
 	if not self.toggle then
-		local b = CreateFrame("Button", "CraftProfitShoppingButton", ah, "UIPanelButtonTemplate")
+		local b = CP:HideFromGamepad(CreateFrame("Button", "CraftProfitShoppingButton", ah, "UIPanelButtonTemplate"))
 		b:SetSize(56, 22)
 		b:SetText("Shop")
 		b:SetScript("OnEnter", function(self)
@@ -661,78 +683,64 @@ end
 ---------------------------------------------------------------------------
 -- Buy quantity
 ---------------------------------------------------------------------------
--- When Blizzard's commodities buy page opens for an item the list still needs (from Search all, a row
--- click or your own search), its quantity is set to what is missing. The quantity goes out the way typing
--- it does: the AH frame's CommoditiesQuantitySelectionChanged event, which both the buy box and the price list
--- follow, so the price preview matches the server's quote (setting the input box alone leaves the preview at
--- one unit and the purchase fails with "no longer available"). SetQuantitySelected is the fallback. Same
--- calls as our companion addons use, verified in game. The price list re-announces its own number on every
--- refresh, so it is applied again on each results event for 10 s after the page opens. Item (non-stacking)
--- auctions have no quantity box and are left alone.
-local APPLY_WINDOW = 10
-local applying -- { itemID, qty, t } for the buy page on screen
+-- When Blizzard's commodities buy page shows an item the list still needs, a line under its quantity box
+-- says how many are missing. CraftProfit does not fill in the box: setting it from an addon made the game
+-- count the AH's buy page and buy dialog as written by CraftProfit, which later blocked using items from
+-- the bags. The line is CraftProfit's own frame, only anchored to Blizzard's box.
 
-function Shop:ApplyQuantity(itemID, qty)
+function Shop:UpdateNeedLine()
 	local ah = AuctionHouseFrame
 	local frame = ah and ah.CommoditiesBuyFrame
 	local display = frame and frame.BuyDisplay
-	if not display then return false end
-	if type(display.GetItemID) == "function" then
-		local ok, current = pcall(display.GetItemID, display)
-		if ok and current and current ~= itemID then return false end
-	end
-	local event = AuctionHouseFrameMixin and AuctionHouseFrameMixin.Event and AuctionHouseFrameMixin.Event.CommoditiesQuantitySelectionChanged
-	if event and type(ah.TriggerEvent) == "function" then
-		return (pcall(ah.TriggerEvent, ah, event, qty))
-	end
-	if type(display.SetQuantitySelected) == "function" then return (pcall(display.SetQuantitySelected, display, qty)) end
-	return false
-end
-
-local function OnCommodityResults(_, itemID)
-	local ah = AuctionHouseFrame
-	if not (ah and ah:IsShown()) or Shop:IsEmpty() then return end
+	local box = display and display.QuantityInput
 	local modes = AuctionHouseFrameDisplayMode
-	if modes and modes.CommoditiesBuy and ah.displayMode ~= modes.CommoditiesBuy then return end
-	if not itemID then
-		local display = ah.CommoditiesBuyFrame and ah.CommoditiesBuyFrame.BuyDisplay
-		local ok, id = pcall(function() return display:GetItemID() end)
-		itemID = ok and id or nil
-	end
-	if not itemID then return end
-	local now = GetTime()
-	if not applying or applying.itemID ~= itemID then
-		-- a newly opened buy page: only for items still to buy
-		applying = nil
-		for _, it in ipairs(Shop:ToBuy()) do
-			if it.itemID == itemID then applying = { itemID = itemID, qty = it.missing, t = now } break end
+	local missing
+	if box and ah:IsShown() and modes and ah.displayMode == modes.CommoditiesBuy and not self:IsEmpty() then
+		local ok, itemID = pcall(function() return display:GetItemID() end)
+		if ok and itemID then
+			for _, it in ipairs(self:ToBuy()) do
+				if it.itemID == itemID then missing = it.missing break end
+			end
 		end
-		if not applying then return end
-	elseif now - applying.t > APPLY_WINDOW then
+	end
+	if not missing then
+		if self.needLine then self.needLine:Hide() end
 		return
 	end
-	local a = applying
+	if not self.needLine then
+		local f = CP:HideFromGamepad(CreateFrame("Frame", nil, ah))
+		f:SetSize(160, 14)
+		f:SetFrameStrata("HIGH")
+		f.Text = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		f.Text:SetPoint("RIGHT", f, "RIGHT", 0, 0)
+		f.Text:SetJustifyH("RIGHT")
+		self.needLine = f
+	end
+	local f = self.needLine
+	f:ClearAllPoints()
+	f:SetPoint("TOPRIGHT", box, "BOTTOMRIGHT", 0, -2)
+	f.Text:SetText(Color(C.label, "Shopping list needs ") .. Color(C.profit, tostring(missing)))
+	f:Show()
+end
+
+local function NeedLineSoon()
+	if Shop:IsEmpty() and not (Shop.needLine and Shop.needLine:IsShown()) then return end
 	if C_Timer and C_Timer.After then
-		C_Timer.After(0, function() Shop:ApplyQuantity(a.itemID, a.qty) end) -- after Blizzard's own handler
+		C_Timer.After(0, function() Shop:UpdateNeedLine() end) -- after Blizzard's own handler
 	else
-		Shop:ApplyQuantity(a.itemID, a.qty)
+		Shop:UpdateNeedLine()
 	end
 end
-for _, ev in ipairs({ "COMMODITY_SEARCH_RESULTS_RECEIVED", "COMMODITY_SEARCH_RESULTS_UPDATED", "COMMODITY_SEARCH_RESULTS_ADDED" }) do
-	CP:RegisterEvent(ev, OnCommodityResults)
+for _, ev in ipairs({ "COMMODITY_SEARCH_RESULTS_RECEIVED", "COMMODITY_SEARCH_RESULTS_UPDATED", "COMMODITY_PURCHASE_SUCCEEDED",
+	"AUCTION_HOUSE_CLOSED" }) do
+	CP:RegisterEvent(ev, NeedLineSoon)
 end
--- leaving the buy page (or buying) ends it: opening the item again fills in what is still missing then
-CP:RegisterEvent("COMMODITY_PURCHASE_SUCCEEDED", function() applying = nil end)
-CP:RegisterEvent("AUCTION_HOUSE_CLOSED", function() applying = nil end)
 local displayHooked
 local function HookDisplayMode()
 	local ah = AuctionHouseFrame
 	if displayHooked or not (ah and type(ah.SetDisplayMode) == "function" and hooksecurefunc) then return end
 	displayHooked = true
-	pcall(hooksecurefunc, ah, "SetDisplayMode", function(_, mode)
-		local modes = AuctionHouseFrameDisplayMode
-		if not (modes and mode == modes.CommoditiesBuy) then applying = nil end
-	end)
+	pcall(hooksecurefunc, ah, "SetDisplayMode", NeedLineSoon)
 end
 
 CP:RegisterEvent("AUCTION_HOUSE_SHOW", function()
@@ -741,9 +749,11 @@ CP:RegisterEvent("AUCTION_HOUSE_SHOW", function()
 end)
 CP:RegisterEvent("BAG_UPDATE_DELAYED", function()
 	if Shop.frame and Shop.frame:IsShown() then Shop:Refresh() end
+	NeedLineSoon()
 end)
 CP:On("SHOPPING_CHANGED", function()
 	if Shop.frame and AuctionHouseFrame and AuctionHouseFrame:IsShown() then Shop:Refresh() end
+	NeedLineSoon()
 end)
 CP:On("PRICES_UPDATED", function()
 	if Shop.frame and Shop.frame:IsShown() then Shop:Refresh() end

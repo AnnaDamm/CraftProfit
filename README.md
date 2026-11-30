@@ -46,7 +46,8 @@ can skip the scan. Pick a specific source in the options or with `/cf source`.
 - **Shopping list**: click **Shop** in the profit panel to add the recipe (times the craft count next to
   Create; right-click takes it off). At the Auction House a panel beside it lists every reagent the list needs,
   how many you already have (bags, bank, and AH purchases still in the mail), and what the rest costs. **Search all** shows every reagent you
-  still need in the Auction House results in one search, cheapest first; click a row to search just that item. `/cf shop` prints the list, `/cf shop clear` empties it.
+  still need in the Auction House results (Buy tab) in one search, cheapest first; click a row to search just that item. On the buy
+  page a line under the quantity box says how many the list still needs. `/cf shop` prints the list, `/cf shop clear` empties it.
 - **Item tooltips**: the auction price CraftProfit uses for an item, where it comes from and how old it is.
   Items read by the depth scan also show their **depth value** (see below). Turn it off with `/cf tooltip`.
   Over a stack in your bags, hold **Shift** to see every price as the total for the whole stack.
@@ -81,7 +82,7 @@ The older `/cp` still works for every command.
 /cf scan             scan the Auction House (it must be open), then run the depth scan
 /cf depth [on|off]   run the depth scan now (or stop it); on/off: run it after every full scan
 /cf status           price source, scan data and settings
-/cf options          open the settings panel (also under Options > AddOns > CraftProfit)
+/cf options          open the settings window (also under Options > AddOns > CraftProfit)
 /cf source <name>    auto | craftprofit | auctionator | tsm
 /cf sort             toggle sort by profit
 /cf profit           toggle listing only profitable crafts
@@ -109,6 +110,9 @@ The older `/cp` still works for every command.
 | `auctionator` | Auctionator's scan database (run a Full Scan in Auctionator) |
 | `tsm` | TradeSkillMaster price sources (`DBMarket` etc. need TSM data for your realm) |
 
+With TSM installed, the options have **TSM sale price** and **TSM reagent cost** (default
+`DBMarket` and `min(DBMarket, VendorBuy)`). They can be changed while TSM is the price source in use.
+
 ## Known limits
 
 - WoW Forever's API can change with patches. If something breaks after a patch, please report it with the
@@ -121,6 +125,8 @@ The older `/cp` still works for every command.
 - Recipes whose output is not an item (enchants, for example) show cost only.
 - The depth scan reads one item at a time and is limited by the Auction House's search throttle; the chat
   message at the end shows how long it took per item and where the time went. It reads at most 400 items per run.
+- CraftProfit's own frames (profit panel, sorted recipe list, shopping list, options) cannot be reached with a
+  controller: they are kept out of controller navigation, which otherwise made the game block actions.
 - Trainer profit tags are new and not yet tested in game. If a trainer shows no tags, please report the output
   of `/cf trainer check` (with the trainer window open).
 

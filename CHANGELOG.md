@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.5.16
+
+This version fixes the "CraftProfit has been blocked" errors that 0.5.14 and 0.5.15 reported. Thanks to
+everyone whose copy sent a report.
+
+- Fixed: using an item from the bags was blocked after a visit to the Auction House, until a `/reload`. The
+  shopping list called into the Auction House window itself (switching to the Buy tab, typing into its search
+  box, clearing its result list, filling in the buy quantity). The game then counted that window as written by
+  CraftProfit; the next time it opened it opened the bags too, and every bag slot kept that mark. Searches now go
+  straight to the Auction House, and CraftProfit no longer touches the window.
+- Changed: the shopping list no longer fills in the quantity on the buy page. A line under the quantity box
+  says how many the list still needs; type it in yourself. Search results land in the Buy tab's list as before;
+  if another tab is open, a chat line says so.
+- Fixed: controller players got "blocked" errors for `SetPreferredGamepadInteractTarget()` and
+  `SpellStopCasting()`. The controller cursor could land on CraftProfit's buttons in the profession window, and
+  the game then counted its own controller handling as CraftProfit's. CraftProfit's frames (profit panel,
+  sorted recipe list, shopping list, scan button, options) are now skipped by controller navigation, so they
+  cannot be reached with a controller.
+- Fixed: "blocked" error for `IsUserOAuthed()` on the Social page of the Options window. CraftProfit's options
+  were built from the game's shared option rows; a row that had shown a CraftProfit dropdown was later reused for
+  the Discord option. The options are now CraftProfit's own page with its own buttons. A choice is a button:
+  click for the next value, right-click for the previous one; the tooltip lists them all. `/cf options` opens
+  the same page as a small window of its own.
+- Added: with TradeSkillMaster installed, the options have **TSM sale price** and **TSM reagent cost**
+  to pick which TSM price CraftProfit uses (DBMarket, DBMinBuyout, DBRecent and others). They can be changed
+  while TSM is the price source in use. Before, the TSM prices were fixed unless you edited the saved settings
+  by hand; a price string set that way stays in the list as Custom.
+- Fixed: with **Profitable only** or **Sort by profit** on, the profession window could keep rebuilding
+  itself (categories appearing and disappearing, no hover) and then close, mostly with many recipes, and the
+  game blocked an action ("UNKNOWN() blocked") right after the window opened. CraftProfit asked the game for
+  recipes on its own: the list's first recipe when the window showed one the filter hides, a click again a
+  moment later when the window was busy, and the profession's expansion line as soon as the window opened.
+  It now asks only when you click a recipe. If the window shows a recipe the filtered list hides, the list
+  just shows no selection until you click; a click while the window is still loading does nothing, click
+  again. Thanks to Vdd_rs and Sherlock for the reports.
+- Fixed: with **Sort by profit** or **Profitable only** on, clicking a recipe in someone else's profession
+  (a link from trade chat, a guild member's) opened that recipe in your own profession window. CraftProfit's
+  sorted list now steps aside when you view someone else's profession, and the game's own list is shown
+  there, unsorted. Profit tags and the profit panel still show.
+- Fixed: "saved data loaded but it holds no prices yet" showed at login when the prices come from Auctionator
+  or TSM, which do not need a CraftProfit scan. The message now only shows when CraftProfit's own scan is the
+  price source.
+- Changed: blocked-action reports now check the bag slots (the value a bag click reads), say what an action
+  bar button under the mouse does, count tooltip lines instead of listing them, and sum up CraftProfit's own
+  fields per window part, so the fields that matter fit in the report. When CraftProfit's own code made the
+  blocked call, the report now names that code.
+
 ## 0.5.15
 
 - Changed: with **Profitable only** on and no price known yet (no Auction House scan), the recipe list no
