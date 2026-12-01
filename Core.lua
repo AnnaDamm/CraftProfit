@@ -80,6 +80,14 @@ function CP:Color(hex, text)
 	return "|cff" .. hex .. tostring(text) .. "|r"
 end
 
+-- True while the game's controller UI is on (Blizzard's own check; false when the client has none).
+function CP:GamepadUI()
+	local util = InputUtil
+	if not (util and type(util.IsGamepadUIEnabled) == "function") then return false end
+	local ok, on = pcall(util.IsGamepadUIEnabled)
+	return ok and on and true or false
+end
+
 -- Keeps the game's controller navigation off one of CraftProfit's frames (and everything inside it). When
 -- the controller cursor landed on a CraftProfit button, the navigation code ran CraftProfit's scripts and
 -- from then on wrote the profession window's and action bar's gamepad state as CraftProfit's, which blocked

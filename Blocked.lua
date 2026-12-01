@@ -69,7 +69,8 @@ function Blocked:Context()
 	if #open > 0 then c.open = table.concat(open, ", ") end
 	c.seen = self:Seen()
 	local s = CP.settings or {}
-	c.list = string.format("sort %s, profitable only %s", s.sortByProfit and "on" or "off", s.profitableOnly and "on" or "off")
+	c.list = string.format("sort %s, profitable only %s, controller UI %s", s.sortByProfit and "on" or "off",
+		s.profitableOnly and "on" or "off", CP:GamepadUI() and "on" or "off")
 	return c
 end
 
@@ -80,9 +81,10 @@ local OPEN_EVENTS = {
 	{ "TRADE_SKILL_SHOW", "professions" }, { "BANKFRAME_OPENED", "bank" }, { "MERCHANT_SHOW", "merchant" },
 	{ "AUCTION_HOUSE_SHOW", "auction house" }, { "MAIL_SHOW", "mail" }, { "TRAINER_SHOW", "trainer" },
 	{ "TRADE_SHOW", "trade" }, { "GUILDBANKFRAME_OPENED", "guild bank" },
+	{ false, "filter menu" }, -- the profession window's Filter menu; set by ProfessionUI.lua (no event)
 }
 for _, e in ipairs(OPEN_EVENTS) do
-	CP:RegisterEvent(e[1], function() Blocked.opened[e[2]] = time() end)
+	if e[1] then CP:RegisterEvent(e[1], function() Blocked.opened[e[2]] = time() end) end
 end
 
 function Blocked:Seen()

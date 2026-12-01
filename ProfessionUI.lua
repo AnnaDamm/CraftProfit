@@ -1342,8 +1342,24 @@ function UI:Setup()
 	-- Entries in the default Filter menu. The menu builds addon entries inside securecallfunction, so this does
 	-- not taint it. (FilterDropdown.menu <- CraftProfit in 0.5.15 reports came from the window rebuilding under
 	-- CraftProfit's recipe requests made from timers, see ProfitList Select; those are gone.)
+	-- Not while the controller UI is on: 0.5.17 controller reports still had ProfessionsFrame.suspendedButton,
+	-- lockedFocus, craftingPageFooter.bindings, TabIndicators and PageUnit.activeBar written as CraftProfit's,
+	-- which is what the controller code writes when a menu opens and closes (MenuProxy.OnShow -> SuspendFrame,
+	-- OnClose -> UnsuspendFrame), and the menu's selection pass calls these entries' checked-state functions
+	-- without a barrier (DropdownButton SignalUpdate -> IsSelected). Suspected, not proven: Blocked.lua notes
+	-- when the Filter menu was opened and whether the controller UI is on, so the next reports settle it.
+	-- Controller players have the same switches on the panel and in the options.
+	local filterDropdown = page.RecipeList.FilterDropdown
+	local openEvent = DropdownButtonMixin and DropdownButtonMixin.Event and DropdownButtonMixin.Event.OnMenuOpen
+	if filterDropdown and openEvent and type(filterDropdown.RegisterCallback) == "function" then
+		-- CallbackRegistry inserts and calls callbacks behind its own barriers, like the ScrollBox one above
+		pcall(filterDropdown.RegisterCallback, filterDropdown, openEvent, function()
+			if CP.Blocked then CP.Blocked.opened["filter menu"] = time() end
+		end, UI)
+	end
 	if Menu and type(Menu.ModifyMenu) == "function" then
 		pcall(Menu.ModifyMenu, "MENU_PROFESSIONS_FILTER", function(_, rootDescription)
+			if CP:GamepadUI() then return end
 			rootDescription:CreateDivider()
 			rootDescription:CreateTitle("CraftProfit")
 			rootDescription:CreateCheckbox("Sort by profit",

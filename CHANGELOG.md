@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Fixed (likely): controller players still got "blocked" errors for `SetPreferredGamepadInteractTarget()`,
+  `SpellStopCasting()` and `InteractUnit()` after using the profession window. While the controller UI is on,
+  CraftProfit no longer adds its entries to the profession window's Filter menu; Sort by profit and Profitable
+  only stay on the profit panel and in the options. With mouse and keyboard the entries are still there.
+- Changed: a blocked report now says whether the controller UI was on and when the profession Filter menu was
+  last opened.
+
 ## 0.5.17
 
 - New: the options have a **Tooltips** section with a switch for every line CraftProfit adds to item
