@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.18
 
 - Fixed (likely): controller players still got "blocked" errors for `SetPreferredGamepadInteractTarget()`,
   `SpellStopCasting()` and `InteractUnit()` after using the profession window. While the controller UI is on,
