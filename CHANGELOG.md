@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.5.19
+
+- Fixed: with "Sort by profit" or "Profitable only" on, a recipe's skill-up arrow kept its old colour after a
+  skill-up (orange stayed orange when it had turned yellow). The list now checks the game's current skill-up
+  state for recipes that still give skill.
+- Fixed: with either option on, a recipe learned while the profession window was open did not show up until
+  another recipe was clicked. It now appears in its category right away and can be clicked, also when it was
+  learned from a trainer, and a recipe learned from the unlearned section moves up into its learned category.
+- Fixed: with either option on, a recipe you favorited or unfavorited while the window was open did not
+  move into or out of Favorites until another recipe was clicked. It now does right away.
+- New: the profession window closing by itself is being tracked down. CraftProfit now notes every time the
+  window closes (what closed it and the profession events just before), shown in `/cf blocked`. When it
+  closes soon after CraftProfit asked the game to open a recipe, you are told, and a report goes to the author
+  like a blocked-action report (`/cf report` turns that off). Using a profession from the action bar counts as
+  closing it yourself, and an event the game sends several times at once is one line.
+- Changed: a blocked report now keeps both ends of the call stack: the blocked call and what led to it, and
+  where that run of code started (a click, an event, a timer). Controller "blocked" errors are still being
+  tracked down, and the start is the part that was missing.
+
 ## 0.5.18
 
 - Fixed (likely): controller players still got "blocked" errors for `SetPreferredGamepadInteractTarget()`,

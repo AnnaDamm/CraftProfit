@@ -104,11 +104,16 @@ end
 -- call, so the stack still holds the functions that led to it. CraftProfit's frames above the blocked call
 -- (this handler, the event dispatch) are left out; below it they stay, so a call CraftProfit made itself
 -- names its caller ("UNKNOWN() blocked" from a pcall in 0.5.15 reports could not be placed without it).
--- The rest is cut to STACK_FRAMES lines so the saved record stays small.
-local STACK_FRAMES, STACK_LINE = 10, 160
+-- The rest is cut so the saved record stays small: the first STACK_TOP lines (the blocked call and what
+-- called it) and the last STACK_BOTTOM (where that run of code started: a click, an event, a timer). The
+-- start is what places a block that comes from a tainted run of Blizzard code: 0.5.18 controller reports
+-- ended ten lines up, inside the controller's focus code, and never showed what made it change focus.
+local STACK_TOP, STACK_BOTTOM, STACK_LINE = 5, 8, 160
+local STACK_GAP = "..."
 
 function Blocked:Stack()
-	local raw = Try(function() return debugstack and debugstack(2, 30, 0) end)
+	-- debugstack(start, top, bottom): the game puts "..." between the two parts when it leaves lines out
+	local raw = Try(function() return debugstack and debugstack(2, 60, 20) end)
 	if type(raw) ~= "string" then return nil end
 	local frames, below = {}, false
 	for line in raw:gmatch("[^\r\n]+") do
@@ -118,10 +123,16 @@ function Blocked:Stack()
 		if line ~= "" and (below or not line:find(ADDON_NAME, 1, true)) then
 			if #line > STACK_LINE then line = line:sub(1, STACK_LINE) .. "..." end
 			frames[#frames + 1] = line
-			if #frames >= STACK_FRAMES then break end
 		end
 	end
 	if #frames == 0 then return nil end
+	if #frames > STACK_TOP + STACK_BOTTOM + 1 then
+		local kept = {}
+		for i = 1, STACK_TOP do kept[#kept + 1] = frames[i] end
+		kept[#kept + 1] = STACK_GAP
+		for i = #frames - STACK_BOTTOM + 1, #frames do kept[#kept + 1] = frames[i] end
+		frames = kept
+	end
 	return table.concat(frames, "\n")
 end
 
@@ -155,7 +166,168 @@ function Blocked:Record(kind, addon, fn)
 	end
 end
 
+---------------------------------------------------------------------------
+-- Profession window closes
+---------------------------------------------------------------------------
+-- Players report the profession window closing by itself (Daniel 2026-12-03: right after learning recipes
+-- with the window open and clicking another recipe; no block, no taint, no Lua error). Every close is noted:
+-- what hid the window (the call stack of the hide), the profession events of the seconds before and just
+-- after, and what CraftProfit itself asked of the game (open a recipe, choose the child line). A close that
+-- comes soon after such a request is the suspect one: the player is told and it goes to the author like a
+-- blocked report. Nothing here changes behaviour.
+
+Blocked.closeMax, Blocked.trailMax = 10, 20
+Blocked.trailBefore, Blocked.trailAfter = 15, 2 -- seconds of events kept before a close, and added after it
+Blocked.suspectGap = 10 -- a close this many seconds after a CraftProfit request is reported
+Blocked.trail = {}
+
+local function Now() return GetTime and GetTime() or 0 end
+
+-- One profession event or CraftProfit request. While a close was just recorded, it also goes into that close.
+-- The same event several times at once (the game sends TRADE_SKILL_CLOSE five times) is one line, "x5".
+local function AddTo(list, now, text)
+	local last = list[#list]
+	if last and last[2] == text and now - last[1] < 0.1 then
+		last[3] = (last[3] or 1) + 1
+	else
+		list[#list + 1] = { now, text, 1 }
+	end
+end
+local function Times(e) return (e[3] or 1) > 1 and (" x" .. e[3]) or "" end
+
+function Blocked:Note(text)
+	local now = Now()
+	local trail = self.trail
+	AddTo(trail, now, text)
+	while #trail > self.trailMax do table.remove(trail, 1) end
+	local rec = self.closing
+	if rec then
+		if now - rec.at <= self.trailAfter then
+			local after = self.closingAfter or {}
+			self.closingAfter = after
+			AddTo(after, now, text)
+			local lines = {}
+			for _, e in ipairs(after) do lines[#lines + 1] = string.format("+%.1fs %s%s", e[1] - rec.at, e[2], Times(e)) end
+			local base = self.closingBase or ""
+			rec.trail = (base ~= "" and (base .. "\n") or "") .. table.concat(lines, "\n")
+		else
+			self.closing = nil
+		end
+	end
+end
+
+-- A request CraftProfit made to the game (from a click).
+function Blocked:Request(text)
+	self.lastRequest = { Now(), text }
+	self:Note("CraftProfit: " .. text)
+end
+
+local TRAIL_EVENTS = {
+	"TRADE_SKILL_SHOW", "TRADE_SKILL_CLOSE", "TRADE_SKILL_LIST_UPDATE", "TRADE_SKILL_DATA_SOURCE_CHANGING",
+	"TRADE_SKILL_DATA_SOURCE_CHANGED", "NEW_RECIPE_LEARNED", "OPEN_RECIPE_RESPONSE", "SKILL_LINES_CHANGED",
+	"SKILL_LINE_SPECS_UNLOCKED", "UPDATE_TRADESKILL_CAST_STOPPED", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE",
+	"TRAINER_SHOW", "TRAINER_CLOSED", "LOADING_SCREEN_ENABLED", "PLAYER_REGEN_DISABLED",
+}
+for _, event in ipairs(TRAIL_EVENTS) do
+	CP:RegisterEvent(event, function(_, ...)
+		local args = {}
+		local n = math.min(select("#", ...), 4)
+		while n > 0 and select(n, ...) == nil do n = n - 1 end
+		for i = 1, n do args[i] = tostring((select(i, ...))) end
+		Blocked:Note(#args > 0 and (event .. " " .. table.concat(args, " ")) or event)
+	end)
+end
+
+-- What hid the window, read from the stack of the hide.
+local function CloseCause(stack)
+	stack = stack or ""
+	if stack:find("CloseSpecialWindows", 1, true) or stack:find("ToggleGameMenu", 1, true) or stack:find("CloseButton", 1, true)
+		or stack:find("CloseAllWindows", 1, true) or stack:find("CheckConfirmClose", 1, true)
+		-- a profession (or any spell) used from the action bar: the window switches profession or closes
+		or stack:find("UseAction", 1, true) or stack:find("SecureActionButton_OnClick", 1, true)
+		or stack:find("CastSpell", 1, true) then
+		return "player"
+	end
+	if stack:find("OnTradeSkillClosed", 1, true) then return "game" end
+	return "other"
+end
+local CAUSE_TEXT = { player = "closed by the player", game = "the game ended the profession session", other = "hidden by other code" }
+
+function Blocked:Closed()
+	local db = CP.db
+	if not db then return end
+	local stack = self:Stack() -- first: nothing below may add frames
+	local now = Now()
+	local rec = self:Context()
+	rec.stack = stack
+	rec.t, rec.at, rec.kind, rec.fn = time(), now, "closed", "profession window"
+	rec.version = CP.version
+	rec.build = Plain(Try(function() return (select(4, GetBuildInfo())) end))
+	rec.cause = CloseCause(stack)
+	if self.shownAt then rec.openFor = math.floor(now - self.shownAt) end
+	local lines = {}
+	for _, e in ipairs(self.trail) do
+		if now - e[1] <= self.trailBefore then lines[#lines + 1] = string.format("-%.1fs %s%s", now - e[1], e[2], Times(e)) end
+	end
+	rec.trail = table.concat(lines, "\n")
+	self.closingBase, self.closingAfter = rec.trail, {}
+	local req = self.lastRequest
+	if req and now - req[1] <= self.suspectGap then rec.request = string.format("%s %.1fs before", req[2], now - req[1]) end
+	db.closes = db.closes or {}
+	table.insert(db.closes, rec)
+	while #db.closes > self.closeMax do table.remove(db.closes, 1) end
+	self.closing = rec
+	-- after something CraftProfit asked of the game, and not the player's own close: tell and report
+	if rec.request and rec.cause ~= "player" then
+		local queued = CP.Net and CP.Net:QueueReport(rec)
+		CP:Print("the profession window closed %.1fs after CraftProfit asked the game to open a recipe. %s", now - req[1],
+			queued and "A report goes to the author (|cffffffff/cf report|r turns that off)."
+				or "If you did not close it, please type |cffffffff/cf blocked|r and send what it prints to the author.")
+	end
+end
+
+function Blocked:CloseLine(rec)
+	local parts = { string.format("%s profession window closed: %s", fmtDate and fmtDate("%Y-%m-%d %H:%M:%S", rec.t) or tostring(rec.t),
+		CAUSE_TEXT[rec.cause] or tostring(rec.cause)) }
+	parts[#parts + 1] = string.format("v%s interface %s", tostring(rec.version), tostring(rec.build))
+	if rec.openFor then parts[#parts + 1] = "open " .. rec.openFor .. "s" end
+	parts[#parts + 1] = rec.request and ("after CraftProfit " .. rec.request) or "no CraftProfit request just before"
+	parts[#parts + 1] = rec.combat and "in combat" or "not in combat"
+	if rec.list then parts[#parts + 1] = rec.list end
+	return table.concat(parts, " | ")
+end
+
+function Blocked:CloseText()
+	local list = CP.db and CP.db.closes or {}
+	local out = {}
+	for i = math.max(1, #list - 4), #list do
+		out[#out + 1] = self:CloseLine(list[i])
+		if type(list[i].trail) == "string" and list[i].trail ~= "" then
+			out[#out + 1] = "  events:"
+			for line in list[i].trail:gmatch("[^\n]+") do out[#out + 1] = "    " .. line end
+		end
+		if type(list[i].stack) == "string" and list[i].stack ~= "" then
+			out[#out + 1] = "  hidden by:"
+			for line in list[i].stack:gmatch("[^\n]+") do out[#out + 1] = "    " .. line end
+		end
+	end
+	return table.concat(out, "\n")
+end
+
+function Blocked:HookProfessions()
+	local f = ProfessionsFrame
+	if self.professionsHooked or not (f and type(f.HookScript) == "function") then return end
+	self.professionsHooked = true
+	f:HookScript("OnShow", function() Blocked.shownAt = Now() end)
+	-- still shown itself: only the whole UI was hidden (Alt+Z, a cinematic), the window is not closed
+	f:HookScript("OnHide", function(frame) if not Try(function() return frame:IsShown() end) then Blocked:Closed() end end)
+	if Try(function() return f:IsShown() end) then self.shownAt = Now() end
+end
+CP:RegisterEvent("ADDON_LOADED", function(_, name) if name == "Blizzard_Professions" then Blocked:HookProfessions() end end)
+CP:RegisterEvent("PLAYER_LOGIN", function() Blocked:HookProfessions() end)
+
 function Blocked:Line(rec)
+	if rec.kind == "closed" then return self:CloseLine(rec) end
 	local parts = { string.format("%s %s %s", fmtDate and fmtDate("%Y-%m-%d %H:%M:%S", rec.t) or tostring(rec.t), tostring(rec.fn), tostring(rec.kind)) }
 	parts[#parts + 1] = string.format("v%s interface %s", tostring(rec.version), tostring(rec.build))
 	parts[#parts + 1] = rec.combat and "in combat" or "not in combat"
@@ -570,13 +742,22 @@ function Blocked:Command(rest)
 		return
 	end
 	if (rest or ""):lower() == "clear" then
-		if db then db.blocked = nil end
+		if db then db.blocked, db.closes = nil, nil end
 		if self.copyFrame then self.copyFrame:Hide() end
-		CP:Print("blocked-action records cleared.")
+		CP:Print("blocked-action and window-close records cleared.")
 		return
+	end
+	local closes = db and db.closes or {}
+	if #closes > 0 then
+		CP:Print("%d profession window close%s recorded (newest last):", #closes, #closes == 1 and "" or "s")
+		for i = math.max(1, #closes - 4), #closes do CP:Print("  %s", self:CloseLine(closes[i])) end
 	end
 	if #list == 0 then
 		CP:Print("no blocked actions recorded. When the game blocks an action and names CraftProfit, it is noted here.")
+		if #closes > 0 then
+			local ok, err = pcall(self.ShowCopy, self, self:CloseText())
+			if not ok then CP:Debug("close copy window failed: %s", tostring(err)) end
+		end
 		return
 	end
 	CP:Print("%d blocked action%s recorded (newest last). /cf blocked clear empties the list.", #list, #list == 1 and "" or "s")
@@ -588,7 +769,9 @@ function Blocked:Command(rest)
 		for line in last.stack:gmatch("[^\n]+") do CP:Print("    %s", line) end
 	end
 	-- the same as text that can be copied; chat stays the fallback if the window cannot be built
-	local ok, err = pcall(self.ShowCopy, self, self:Text())
+	local text = self:Text()
+	if #closes > 0 then text = text .. "\n\n" .. self:CloseText() end
+	local ok, err = pcall(self.ShowCopy, self, text)
 	if not ok then CP:Debug("blocked copy window failed: %s", tostring(err)) end
 end
 

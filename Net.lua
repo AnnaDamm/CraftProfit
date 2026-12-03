@@ -249,6 +249,7 @@ local function ReportText(rec)
 	local text = CP.Blocked and CP.Blocked:Line(rec) or tostring(rec.fn)
 	if type(rec.stack) == "string" and rec.stack ~= "" then text = text .. "\n" .. rec.stack end
 	if type(rec.taint) == "string" and rec.taint ~= "" then text = text .. "\n" .. rec.taint end
+	if type(rec.trail) == "string" and rec.trail ~= "" then text = text .. "\nevents:\n" .. rec.trail end
 	if #text > MAX_TEXT then text = text:sub(1, MAX_TEXT) .. "..." end
 	return text
 end

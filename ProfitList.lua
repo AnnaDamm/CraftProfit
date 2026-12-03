@@ -31,6 +31,23 @@ local function NodeData(node)
 	return node.data or node
 end
 
+-- A recipe's skill-up state as the game has it now. Blizzard's list keeps the recipe info from when it was
+-- built, so after a skill-up its orange recipes stayed orange in our list until the window was rebuilt. Only
+-- recipes that still give skill can change colour, so only those are asked again. Blizzard's table is never
+-- written to: a changed recipe gets a copy with the new skill fields.
+local function Current(info)
+	if not (info and info.canSkillUp and info.recipeID and C_TradeSkillUI and C_TradeSkillUI.GetRecipeInfo) then return info end
+	local ok, now = pcall(C_TradeSkillUI.GetRecipeInfo, info.recipeID)
+	if not ok or type(now) ~= "table" then return info end
+	if now.canSkillUp == info.canSkillUp and now.relativeDifficulty == info.relativeDifficulty and now.numSkillUps == info.numSkillUps then
+		return info
+	end
+	local copy = {}
+	for k, v in pairs(info) do copy[k] = v end
+	copy.canSkillUp, copy.relativeDifficulty, copy.numSkillUps = now.canSkillUp, now.relativeDifficulty, now.numSkillUps
+	return copy
+end
+
 local function Children(node)
 	if type(node.GetNodes) == "function" then return node:GetNodes() or {} end
 	return node.nodes or {}
@@ -87,22 +104,82 @@ end
 -- number of recipes shown below the node and whether Blizzard's list holds any recipe there at all (a header
 -- Blizzard keeps without recipes is not ours to drop). Every item keeps the data table of the node it was
 -- read from (`data`), which is only ever read.
+local FAVORITES = -1 -- Blizzard's category ID for Favorites
+
+-- A recipe favorited while the window was open, as a Favorites row (a copy; Blizzard's info is never written).
+local function FavoriteInfo(recipeID)
+	if not (C_TradeSkillUI and C_TradeSkillUI.GetRecipeInfo) then return nil end
+	local ok, info = pcall(C_TradeSkillUI.GetRecipeInfo, recipeID)
+	if not ok or type(info) ~= "table" or not info.recipeID then return nil end
+	local copy = {}
+	for k, v in pairs(info) do copy[k] = v end
+	copy.favorite, copy.favoritesInstance = true, true
+	return copy
+end
+
 function List:Emit(node, depth)
 	local sort, only = CP.settings.sortByProfit, CP.settings.profitableOnly
 	local items, recipes, had = {}, {}, false
+	local learned, seen = self.learned, {}
+	local favorite, listed = self.favorite, self.listed or {}
+	local nodeData = NodeData(node)
+	local nodeCat = nodeData and nodeData.categoryInfo
+	local categoryID = nodeCat and nodeCat.categoryID
+	local isFavorites = categoryID == FAVORITES
+	local function Add(info, d)
+		had = true
+		local net = UI:GetNet(info.recipeID)
+		if net ~= nil then self.priced = (self.priced or 0) + 1 end
+		-- profitable only: a loss, break-even or unknown result is not shown as profitable
+		if not (only and (net == nil or net <= 0)) then
+			recipes[#recipes + 1] = { kind = "recipe", recipeID = info.recipeID, info = info, net = net,
+				data = d, depth = depth, index = #recipes + 1 }
+		end
+	end
 	for _, child in ipairs(Children(node)) do
 		local d = NodeData(child)
 		if d and d.recipeInfo and d.recipeInfo.recipeID and not d.categoryInfo then
-			had = true
-			local net = UI:GetNet(d.recipeInfo.recipeID)
-			if net ~= nil then self.priced = (self.priced or 0) + 1 end
-			-- profitable only: a loss, break-even or unknown result is not shown as profitable
-			if not (only and (net == nil or net <= 0)) then
-				recipes[#recipes + 1] = { kind = "recipe", recipeID = d.recipeInfo.recipeID, info = d.recipeInfo, net = net,
-					data = d, depth = depth, index = #recipes + 1 }
+			local info = Current(d.recipeInfo)
+			local id = info.recipeID
+			seen[id] = true
+			if isFavorites and favorite and favorite[id] == false then
+				-- unfavorited since Blizzard built its list
+				had = true
+			elseif info.learned == false and learned and learned[id] and self.learnedCats and self.learnedCats[categoryID] then
+				-- learned since Blizzard built its list: it moves up into the same category among the learned ones
+				had = true
+			else
+				if info.learned == false and learned and learned[id] then
+					-- learned, and no learned category to move it to: it stays here, shown as learned
+					local copy = {}
+					for k, v in pairs(info) do copy[k] = v end
+					copy.learned = true
+					info = copy
+				end
+				Add(info, d)
 			end
 		end
 	end
+	-- Changes since Blizzard built its list, which it does not build again until the next list update or a
+	-- recipe being opened: recipes learned with the window open go into their category, new favorites into
+	-- Favorites.
+	local new = {}
+	if categoryID and learned and not isFavorites and not (nodeCat and nodeCat.unlearned) then
+		for id, info in pairs(learned) do
+			if info.categoryID == categoryID and not seen[id] and listed[id] ~= true then new[#new + 1] = info end
+		end
+	end
+	if isFavorites and favorite then
+		for id, on in pairs(favorite) do
+			if on and not seen[id] then
+				local info = self.favInfo and self.favInfo[id]
+				if info then new[#new + 1] = info end
+			end
+		end
+	end
+	table.sort(new, function(a, b) return tostring(a.name) < tostring(b.name) end)
+	for _, info in ipairs(new) do Add(info, {}) end
+	local pending = #new > 0
 	if sort then
 		-- highest net first; recipes without one keep Blizzard's order after them
 		table.sort(recipes, function(a, b)
@@ -122,8 +199,8 @@ function List:Emit(node, depth)
 			local sub, n, subHad = self:Emit(child, depth + 1)
 			had = had or subHad
 			shown = shown + n
-			-- a category the filter emptied goes with its recipes
-			if not (only and n == 0 and subHad) then
+			-- a category emptied (by the filter, or by recipes moving out of it) goes with its recipes
+			if not (n == 0 and subHad) then
 				items[#items + 1] = { kind = "category", name = d.categoryInfo.name, unlearned = d.categoryInfo.unlearned and true or false,
 					key = CategoryKey(d), collapsed = self:IsCollapsed(child, d), data = d, depth = depth, children = sub }
 			end
@@ -135,6 +212,24 @@ function List:Emit(node, depth)
 			-- the category's recipes go where its first recipe stood
 			placed = true
 			for _, r in ipairs(recipes) do items[#items + 1] = r end
+		end
+	end
+	if pending and not placed then
+		-- a category that listed no recipe of its own before: the new ones go first, after its padding
+		local at = 1
+		while items[at] and items[at].kind == "pad" do at = at + 1 end
+		for i, r in ipairs(recipes) do table.insert(items, at + i - 1, r) end
+	end
+	if depth == 0 and not nodeCat and favorite and not self.hasFavorites then
+		-- the first favorite: Blizzard's list has no Favorites header yet, so ours gets one on top
+		local favRoot = { categoryInfo = { name = PROFESSIONS_CATEGORY_FAVORITE or "Favorites", categoryID = FAVORITES, uiOrder = 0 } }
+		local sub, n = self:Emit({ data = favRoot, children = {} }, depth + 1)
+		if n > 0 then
+			local at = 1
+			while items[at] and items[at].kind == "pad" do at = at + 1 end
+			table.insert(items, at, { kind = "category", name = favRoot.categoryInfo.name, unlearned = false,
+				key = FAVORITES, collapsed = self.collapsed[FAVORITES] and true or false, data = favRoot, depth = depth, children = sub })
+			shown = shown + n
 		end
 	end
 	return items, shown, had
@@ -152,6 +247,26 @@ function List:BuildTree(dataProvider)
 	if not dataProvider or type(dataProvider.GetRootNode) ~= "function" then return {} end
 	local ok, root = pcall(dataProvider.GetRootNode, dataProvider)
 	if not ok or not root then return {} end
+	-- what Blizzard's list holds as it is: each recipe's learned state, the learned categories, a Favorites header
+	local listed, learnedCats, hasFavorites = {}, {}, false
+	local function Survey(node)
+		for _, child in ipairs(Children(node)) do
+			local d = NodeData(child)
+			if d and d.categoryInfo then
+				if d.categoryInfo.categoryID == FAVORITES then
+					hasFavorites = true
+				elseif not d.categoryInfo.unlearned and d.categoryInfo.categoryID then
+					learnedCats[d.categoryInfo.categoryID] = true
+				end
+				Survey(child)
+			elseif d and d.recipeInfo and d.recipeInfo.recipeID and not d.recipeInfo.favoritesInstance then
+				local id = d.recipeInfo.recipeID
+				listed[id] = listed[id] or (d.recipeInfo.learned ~= false)
+			end
+		end
+	end
+	pcall(Survey, root)
+	self.listed, self.learnedCats, self.hasFavorites = listed, learnedCats, hasFavorites
 	local items = self:Emit(root, 0)
 	-- the divider stands above the unlearned categories: without one below it, it goes
 	for i = #items, 1, -1 do
@@ -273,8 +388,10 @@ function List:Open(recipeID)
 	if not (recipeID and T and T.OpenRecipe) then return false, false end
 	if InOpenProfession(recipeID) == false then return false, false end
 	if T.IsDataSourceChanging and T.IsDataSourceChanging() then return false, true end -- the window is switching
-	if not InBlizzardList(recipeID) then return false, true end
+	-- a recipe learned since Blizzard built its list is not in it yet; opening it makes Blizzard build it again
+	if not InBlizzardList(recipeID) and not (self.learned and self.learned[recipeID]) then return false, true end
 	CP:Debug("recipe list: asking the game for recipe %s at %.2f", tostring(recipeID), GetTime and GetTime() or 0)
+	if CP.Blocked then CP.Blocked:Request("open recipe " .. tostring(recipeID)) end
 	pcall(T.OpenRecipe, recipeID)
 	return true
 end
@@ -335,6 +452,7 @@ function List:Prime(recipeID)
 		return true
 	end
 	CP:Debug("recipe list: choosing child line %s of profession %s", tostring(line), tostring(baseID))
+	if CP.Blocked then CP.Blocked:Request("choose child line " .. tostring(line)) end
 	pcall(T.SetProfessionChildSkillLineID, line)
 	return true
 end
@@ -906,6 +1024,100 @@ end
 
 -- craftable counts change with the bags
 CP:RegisterEvent("TRADE_SKILL_LIST_UPDATE", function() if List.frame and List.frame:IsShown() then List:Refresh() end end)
+-- a skill-up: the arrows change colour
+CP:RegisterEvent("SKILL_LINES_CHANGED", function() if List.frame and List.frame:IsShown() then List:Refresh() end end)
+-- A recipe learned with the window open. Blizzard's list on Forever is not built again until the next list
+-- update or until a recipe is opened, so the recipe did not show up until another one was clicked. Our list
+-- adds it from the game's recipe info (read only; nothing of Blizzard's is called or written).
+function List:Learned(recipeID, baseRecipeID)
+	local id = baseRecipeID or recipeID
+	if not (id and C_TradeSkillUI and C_TradeSkillUI.GetRecipeInfo) then return end
+	local ok, info = pcall(C_TradeSkillUI.GetRecipeInfo, id)
+	if not ok or type(info) ~= "table" or not info.recipeID then return end
+	if info.learned == false then
+		-- a higher rank was learned: the base row stays and shows the new rank
+		return
+	end
+	self.learned = self.learned or {}
+	self.learned[info.recipeID] = info
+	if self.frame and self.frame:IsShown() then self:Refresh() end
+end
+
+-- Is the recipe in the profession line on screen? nil when the game cannot say.
+local function InShownLine(recipeID)
+	local T = C_TradeSkillUI
+	if not (T and T.IsRecipeInSkillLine) then return nil end
+	local line
+	if T.GetProfessionChildSkillLineID then
+		local ok, l = pcall(T.GetProfessionChildSkillLineID)
+		if ok and l and l ~= 0 then line = l end
+	end
+	if not line and T.GetBaseProfessionInfo then
+		local ok, base = pcall(T.GetBaseProfessionInfo)
+		if ok and type(base) == "table" then line = base.professionID end
+	end
+	if not line or line == 0 then return nil end
+	local ok, yes = pcall(T.IsRecipeInSkillLine, recipeID, line)
+	if not ok then return nil end
+	return yes and true or false
+end
+
+-- The recipes the window would list now that Blizzard's list does not have as learned. The learned event
+-- alone was not enough: on Forever it can come before the game counts the recipe as learned (and learning
+-- from a trainer may not send it at all), so the window's current recipe IDs (search and filters applied) are
+-- read again after anything that can teach a recipe. Read only: nothing of Blizzard's is called or written.
+function List:ScanLearned()
+	self.scanQueued = false
+	local T = C_TradeSkillUI
+	if not (self.listed and self.frame and self.frame:IsShown() and T and T.GetFilteredRecipeIDs and T.GetRecipeInfo) then return end
+	if T.IsDataSourceChanging and T.IsDataSourceChanging() then return end
+	local ok, ids = pcall(T.GetFilteredRecipeIDs)
+	if not ok or type(ids) ~= "table" then return end
+	local changed = false
+	for _, id in ipairs(ids) do
+		if self.listed[id] ~= true and not (self.learned and self.learned[id]) then
+			local ok2, info = pcall(T.GetRecipeInfo, id)
+			if ok2 and type(info) == "table" and info.learned and info.recipeID == id
+				and not info.previousRecipeID -- a higher rank: the base row shows it
+				and InShownLine(id) ~= false then
+				self.learned = self.learned or {}
+				self.learned[id] = info
+				changed = true
+			end
+		end
+	end
+	if changed then
+		CP:Debug("recipe list: learned since the window built its list, added")
+		self:Refresh()
+	end
+end
+
+function List:QueueScan()
+	if self.scanQueued or not (self.frame and self.frame:IsShown()) then return end
+	self.scanQueued = true
+	if C_Timer and C_Timer.After then C_Timer.After(0.3, function() List:ScanLearned() end) else self:ScanLearned() end
+end
+
+CP:RegisterEvent("NEW_RECIPE_LEARNED", function(_, recipeID, _, baseRecipeID)
+	List:Learned(recipeID, baseRecipeID)
+	List:QueueScan()
+end)
+for _, event in ipairs({ "LEARNED_SPELL_IN_TAB", "LEARNED_SPELL_IN_SKILL_LINE", "SPELLS_CHANGED", "TRAINER_UPDATE", "SKILL_LINES_CHANGED" }) do
+	CP:RegisterEvent(event, function() List:QueueScan() end)
+end
+
+-- Favorites set or cleared with the window open: Blizzard's list keeps its Favorites as they were until it is
+-- built again, so ours follows the game's event (copies of the recipe info; Blizzard's are never written).
+function List:FavoriteChanged(isFavorite, recipeID)
+	if not recipeID then return end
+	self.favorite = self.favorite or {}
+	self.favInfo = self.favInfo or {}
+	self.favorite[recipeID] = isFavorite and true or false
+	if isFavorite then self.favInfo[recipeID] = FavoriteInfo(recipeID) end
+	if self.frame and self.frame:IsShown() then self:Refresh() end
+end
+CP:RegisterEvent("TRADE_SKILL_FAVORITES_CHANGED", function(_, isFavorite, recipeID) List:FavoriteChanged(isFavorite, recipeID) end)
+CP:RegisterEvent("TRADE_SKILL_CLOSE", function() List.learned, List.favorite, List.favInfo = nil, nil, nil end)
 CP:RegisterEvent("BAG_UPDATE_DELAYED", function()
 	if not (List.frame and List.frame:IsShown()) then return end
 	if List.native then List:Refresh() else List:Draw() end
