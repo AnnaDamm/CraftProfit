@@ -83,7 +83,123 @@ function Tooltip:Lines(itemID, stack)
 	end
 	self:AddVerdictLines(lines, itemID, mult)
 	self:AddBreakEvenLine(lines, itemID, mult)
+	self:AddRecipeLines(lines, itemID)
 	return lines
+end
+
+---------------------------------------------------------------------------
+-- Recipe items: what the recipe costs to craft and what its item is worth
+---------------------------------------------------------------------------
+-- A recipe item (pattern, plans, schematic, formula, ...) teaches the recipe of its own name: "Schematic:
+-- Ultra-Flash Shadow Reflector" teaches "Ultra-Flash Shadow Reflector". The client has no call from the item to
+-- its recipe, so the name after the first ": " is looked up in the trainer's recipe name lookup (one walk over
+-- spell IDs per session, Trainer.lua), on the item's own profession only (its subclass, e.g. Engineering, against
+-- the recipe's skill line). The schematic is the game's own (GetRecipeSchematic answers for unlearned recipes
+-- too). No exact match, or two recipes of that name making different items: no lines (nothing guessed).
+local RECIPE_CLASS = (Enum and Enum.ItemClass and Enum.ItemClass.Recipe) or 9
+local BIND_ON_PICKUP = 1
+Tooltip.recipeOf = {} -- recipe itemID -> recipeID, or false when it teaches no recipe found (session)
+
+-- name, classID, subclass name, bindType; name is nil while the client has not loaded the item
+local function ItemInfo(itemID)
+	local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+	if not getInfo then return nil end
+	local ok, name, _, _, _, _, _, subType, _, _, _, _, classID, _, bindType = pcall(getInfo, itemID)
+	if not ok then return nil end
+	return name, classID, subType, bindType
+end
+
+local function RequestItem(itemID)
+	if C_Item and type(C_Item.RequestLoadItemDataByID) == "function" then pcall(C_Item.RequestLoadItemDataByID, itemID) end
+end
+
+-- The recipe a recipe item teaches; nil plus "scanning" while the name lookup is being built.
+function Tooltip:RecipeFor(itemID)
+	local known = self.recipeOf[itemID]
+	if known ~= nil then return known or nil end
+	local name, classID, subType = ItemInfo(itemID)
+	if classID ~= RECIPE_CLASS or type(name) ~= "string" then return nil end -- not a recipe (or not loaded yet)
+	local T = CP.Trainer
+	if not (T and T.RecipeSchematic) then return nil end
+	if not T.names then
+		local started = T:StartScan()
+		if not T.names then
+			if started then return nil, "scanning" end
+			self.recipeOf[itemID] = false -- this client offers no way to look the name up
+			return nil
+		end
+	end
+	local wanted = name:match("^[^:]+:%s*(.+)$") or name
+	local found, foundOut, clash
+	for _, id in ipairs(T.names[wanted:lower()] or {}) do
+		local line = T.lineOf and T.lineOf[id]
+		local sch = T.RecipeSchematic(id)
+		if sch and not (type(subType) == "string" and subType ~= "" and line and not T.SameLine(line, subType)) then
+			local out = (type(sch.outputItemID) == "number" and sch.outputItemID) or 0
+			if found == nil then
+				found, foundOut = id, out
+			elseif out ~= foundOut then
+				clash = true
+			end
+		end
+	end
+	if clash then found = nil end
+	self.recipeOf[itemID] = found or false
+	-- kept: the unlearned recipe page names the recipe item that teaches it (Unlearned.lua)
+	if found and CP.db then
+		CP.db.recipeItems = CP.db.recipeItems or {}
+		CP.db.recipeItems[found] = itemID
+	end
+	return found
+end
+
+function Tooltip:IsRecipeItem(itemID)
+	local _, classID = ItemInfo(itemID)
+	return classID == RECIPE_CLASS
+end
+
+-- A recipe item that cannot be sold (bind on pickup, e.g. a reputation pattern): only the recipe lines, none
+-- about the item's own price. Not held back by the "Show more" key: without a price line there is nothing else.
+function Tooltip:RecipeOnlyLines(itemID)
+	if not self:On("recipe") then return nil end
+	local lines = {}
+	self:AddRecipeLines(lines, itemID)
+	return #lines > 0 and lines or nil
+end
+
+function Tooltip:AddRecipeLines(lines, itemID)
+	if not self:On("recipe") then return end -- off: not even the name lookup
+	local recipeID, state = self:RecipeFor(itemID)
+	if state == "scanning" then
+		lines[#lines + 1] = { "Craft cost", "looking up recipe", true, kind = "recipe" }
+		return
+	end
+	if not recipeID or not CP.Trainer then return end
+	local eco = CP.Trainer:Price(recipeID)
+	if not eco or #(eco.reagents or {}) == 0 then return end
+	if eco.costComplete then
+		lines[#lines + 1] = { "Craft cost", CP:FormatMoney(eco.cost), kind = "recipe" }
+	elseif eco.cost > 0 then
+		lines[#lines + 1] = { "Craft cost", CP:FormatMoney(eco.cost) .. string.format(" +%d unpriced", eco.missing), kind = "recipe" }
+	else
+		lines[#lines + 1] = { "Craft cost", "no reagent prices", true, kind = "recipe" }
+	end
+	if not eco.outputItemID then return end -- an enchant: nothing to sell
+	local outName, _, _, bind = ItemInfo(eco.outputItemID)
+	local qty = (eco.quantity and eco.quantity ~= 1) and string.format("x%g", eco.quantity) or nil
+	if outName == nil then
+		RequestItem(eco.outputItemID)
+		lines[#lines + 1] = { "Crafted item worth", "loading", true, kind = "recipe" }
+	elseif bind == BIND_ON_PICKUP then
+		lines[#lines + 1] = { Label("Crafted item worth", "BoP"), "N/A", true, kind = "recipe" }
+	elseif eco.sale then
+		lines[#lines + 1] = { Label("Crafted item worth", qty), CP:FormatMoney(eco.sale), kind = "recipe" }
+		if eco.net then
+			lines[#lines + 1] = { "Craft profit", CP:FormatMoney(eco.net, { sign = true }), kind = "recipe" }
+		end
+	else
+		lines[#lines + 1] = { "Crafted item worth", "no auction price", true, kind = "recipe" }
+	end
 end
 
 -- Normal price (median of the last 7 days' depth values) and how today's depth value compares. Items with
@@ -190,7 +306,7 @@ local function ShiftDown() return type(IsShiftKeyDown) == "function" and IsShift
 -- Which lines the block shows (options: Tooltips). Each kind of line has its own setting; with a key chosen
 -- under "Show more only while holding", everything but the price waits for that key.
 Tooltip.KINDS = { price = "tooltipPrice", age = "tooltipAge", depth = "tooltipDepth", ownscan = "tooltipOwnScan",
-	normal = "tooltipNormal", now = "tooltipNow", breakeven = "tooltipBreakEven", stack = "tooltipStack" }
+	normal = "tooltipNormal", now = "tooltipNow", breakeven = "tooltipBreakEven", stack = "tooltipStack", recipe = "tooltipRecipe" }
 local MODIFIER_DOWN = {
 	shift = function() return type(IsShiftKeyDown) == "function" and IsShiftKeyDown() end,
 	ctrl = function() return type(IsControlKeyDown) == "function" and IsControlKeyDown() end,
@@ -233,12 +349,17 @@ function Tooltip:AddLines(tooltip, itemID, data)
 	-- nothing below may leave an older stack behind
 	if tooltip == GameTooltip then self.stackShown, self.block = nil, nil end
 	if not (CP.settings and CP.settings.tooltip) then return end
-	if self:IsUnsellable(itemID, tooltip, data) then return end
-	local stack = self:StackCount(tooltip, data, itemID)
-	if not (stack and stack > 1) then stack = nil end
-	local held = self:ModifierHeld()
+	local held, stack, lines = self:ModifierHeld(), nil, nil
 	local more = held ~= false
-	local lines = self:BlockLines(itemID, stack, stack and ShiftDown(), more)
+	if self:IsUnsellable(itemID, tooltip, data) then
+		-- a recipe that binds when picked up still teaches a craft worth pricing
+		if not self:IsRecipeItem(itemID) then return end
+		lines, held = self:RecipeOnlyLines(itemID), nil
+	else
+		stack = self:StackCount(tooltip, data, itemID)
+		if not (stack and stack > 1) then stack = nil end
+		lines = self:BlockLines(itemID, stack, stack and ShiftDown(), more)
+	end
 	if not lines then return end
 	if tooltip == GameTooltip then self.stackShown = stack end -- Shift re-draws only tooltips with a stack
 	local title = CP.settings.tooltipTitle ~= false

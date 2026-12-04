@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.6.0
+
+- New option: Show unlearned recipes (Options > Profession window). The recipe list also shows the recipes of
+  the open profession you have not learned yet, after the ones you know: grey, with a padlock. Click one for a
+  page with its reagents and their prices, the craft cost, what the crafted item is worth and the profit, so
+  you can see which recipes are worth learning. Profitable only and Sort by profit work on them too. Where to
+  learn shows what was recorded: CraftPath's trainers and recipe vendors when CraftPath is installed, and the
+  recipe item once you have seen it on the Auction House. Test spells and second copies of recipes you already
+  know are left out.
+- Master Chef (legacy talent): cooking recipes count the 10% per point chance of one extra result in their sale
+  price and profit (one item extra, also for recipes that make several). The points are read from the
+  Professions Legacy Tree, nothing to set (/cf status shows them). The shopping list still plans for the
+  guaranteed output. /cf legacy reports what the game tells about the tree.
+- Recipe items (patterns, plans, schematics, formulas) show in their tooltip what the recipe costs to craft,
+  what the crafted item is worth on the Auction House and the profit. A crafted item that binds when picked up
+  shows N/A as its worth. A recipe that binds when picked up (reputation patterns) shows these lines too,
+  without a price of its own. Option: Tooltips > Recipe items.
+- New option: Recipe list (Options > Profession window). "One list" drops the category headers and lists
+  every recipe in one list, by name or by profit with "Sort recipes by profit". Favorites stay on top; recipes
+  you have not learned go last, under an "Unlearned" header.
+- Fixed: searching while scrolled down the recipe list (most often in One list) showed no results until a
+  recipe was clicked. A new search now starts the list at the top, like the default list.
+
 ## 0.5.20
 
 - Fixed: with "Craft reagents" on, the shopping list still told you to buy reagents that the profit was worked

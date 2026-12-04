@@ -146,6 +146,7 @@ function Options:Spec()
 	Add({ kind = "check", key = "craftOnlyWhenCheaper", label = "Only when crafting is cheaper", sub = true, parent = "craftIntermediates",
 		tooltip = "Keep the buy price when buying the reagent is cheaper than crafting it. Turn off to always assume you craft it (skill-ups)." })
 
+
 	Add({ kind = "header", label = "Profession window" })
 	Add({ kind = "choice", key = "netBasis", label = "Show profit for selling to",
 		tooltip = "Which profit the recipe tags, the sort and the profit panel lead with. The panel always shows the other one too. Vendor needs no scan.",
@@ -154,6 +155,11 @@ function Options:Spec()
 	Add({ kind = "choice", key = "rowTag", label = "Tag shows", sub = true, parent = "showRowTags",
 		tooltip = "Rows are narrow; the profit alone leaves the most room for recipe names. Full numbers are always in the profit panel.",
 		choices = { { "profit", "Net profit (+12.4g)" }, { "margin", "Margin (+27%)" }, { "both", "Profit and margin" } } })
+	Add({ kind = "choice", key = "recipeList", label = "Recipe list", onSet = function() CP.UI:RefreshProfitList() end,
+		tooltip = "How the profession window lists recipes. One list: every recipe in one list sorted by name (or by profit with Sort recipes by profit on), without the category headers. Favorites stay on top, recipes you have not learned go last under Unlearned.",
+		choices = { { "groups", "By category" }, { "flat", "One list" } } })
+	Add({ kind = "check", key = "showUnlearned", label = "Show unlearned recipes", onSet = function() CP.UI:RefreshProfitList() end,
+		tooltip = "Also list the recipes of the open profession you have not learned yet, below the divider: grey, with a padlock. Click one to see its reagents, cost and profit, and where to learn it (trainers and vendors CraftPath recorded, when CraftPath is installed)." })
 	Add({ kind = "check", key = "sortByProfit", label = "Sort recipes by profit", onSet = function(v) CP.UI:SetSortByProfit(v) end,
 		tooltip = "Within each category, list the most profitable recipes first." })
 	Add({ kind = "check", key = "profitableOnly", label = "Only show profitable recipes", onSet = function(v) CP.UI:SetProfitableOnly(v) end,
@@ -186,6 +192,7 @@ function Options:Spec()
 	Line("tooltipNormal", "Normal price", "The median of the last 7 days (or how many days it has learned so far).")
 	Line("tooltipNow", "Cheap or high now", "Today's price against the normal price.")
 	Line("tooltipBreakEven", "Break-even", "For a reagent of the recipe open in the profession window: the most it may cost before the craft stops paying.")
+	Line("tooltipRecipe", "Recipe items", "On a pattern, plans, schematic or formula: what the recipe it teaches costs to craft, what the crafted item is worth on the Auction House (N/A when it is BoP) and the profit. Found by the recipe's name, so the first recipe item you hover in a session can take a moment.")
 	Line("tooltipStack", "Stack totals", "For a stack in your bags: a line saying Shift shows the prices for the whole stack, and Shift doing that.")
 	Add({ kind = "choice", key = "tooltipModifier", label = "Show more only while holding", sub = true, parent = "tooltip",
 		tooltip = "Show only the auction price, and the other lines while this key is held. Press it with the tooltip open to add them, or hold it while you hover the item.",

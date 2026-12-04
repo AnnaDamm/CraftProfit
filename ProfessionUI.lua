@@ -974,7 +974,10 @@ local function CreatePanel(form)
 			GameTooltip:AddDoubleLine("Vendor net", eco.vendorNet and CP:FormatMoney(eco.vendorNet, { sign = true }) or "-", 0.8, 0.8, 0.8, 1, 1, 1)
 			GameTooltip:AddDoubleLine("Sold per day", eco.soldPerDay and string.format("%.1f", eco.soldPerDay) or "-", 0.8, 0.8, 0.8, 1, 1, 1)
 		end
-		if eco.quantity and eco.quantity ~= 1 then
+		if eco.extra then
+			GameTooltip:AddLine(string.format("Output per craft: %g on average (%g + Master Chef %d%% chance of one more)",
+				eco.quantity, eco.baseQuantity, math.floor(eco.extra * 100 + 0.5)), 1, 1, 1, true)
+		elseif eco.quantity and eco.quantity ~= 1 then
 			GameTooltip:AddLine(string.format("Output per craft: %g", eco.quantity), 1, 1, 1)
 		end
 		if eco.cut then

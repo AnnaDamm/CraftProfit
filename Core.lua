@@ -25,6 +25,8 @@ CP.defaults = {
 	showPanel = true,
 	panelDock = "below",          -- where the profit panel goes when the recipe pane has no room: below | right
 	sortByProfit = false,
+	showUnlearned = false,        -- recipe list: also the open profession's unlearned recipes (ProfitList.lua, Unlearned.lua)
+	recipeList = "groups",        -- profession recipe list: groups (Blizzard's categories) | flat (one list, Favorites on top)
 	profitableOnly = false,       -- profession list shows only recipes with a craft profit above zero
 	craftIntermediates = false,   -- price reagents you can craft (learned recipe) at their own craft cost
 	craftOnlyWhenCheaper = true,  -- ...but only when that beats the buy price
@@ -42,6 +44,7 @@ CP.defaults = {
 	tooltipNormal = true,         -- 7-day normal price
 	tooltipNow = true,            -- cheap / high verdict
 	tooltipBreakEven = true,      -- break-even for the open recipe
+	tooltipRecipe = true,         -- on recipe items: craft cost, crafted item worth and profit of the recipe taught
 	tooltipStack = true,          -- stack line, Shift for stack totals
 	tooltipModifier = "none",     -- none | shift | ctrl | alt: every line but the price waits for that key
 	versionNotice = true,         -- one chat line when another player's copy is a newer release (Net.lua)
@@ -212,6 +215,7 @@ local function InitDB()
 	db.learned = db.learned or {}   -- charKey -> { recipeID = true } learned recipes seen on that character
 	db.realms = db.realms or {}     -- realmKey -> { prices, history, ladders, mv, purchases, lastScan }
 	ApplyDefaults(db.settings, CP.defaults)
+	db.settings.masterChef = nil -- an option of test builds: Master Chef points are read from the legacy tree
 	CP.db = db
 	CP.settings = db.settings
 	local pack = function(live) return CP:PackDB(live) end
@@ -561,7 +565,8 @@ function CP:PackDB(db)
 	local keep = self.touchedItems
 	local out = { packed = PACK_VERSION, packedAt = now, version = db.version, settings = db.settings, realms = {}, learned = {},
 		shareImported = db.shareImported, shopping = db.shopping, shoppingMail = db.shoppingMail, blocked = db.blocked,
-		relay = db.relay, reports = db.reports, reportIds = db.reportIds, closes = db.closes, listGuard = db.listGuard }
+		relay = db.relay, reports = db.reports, reportIds = db.reportIds, closes = db.closes, listGuard = db.listGuard,
+		legacyProbe = db.legacyProbe, probes = db.probes, recipeItems = db.recipeItems }
 	local v = {}
 	for id, price in pairs(db.vendor or {}) do v[#v + 1] = Enc(id) .. "." .. Enc(price) end
 	out.vendor = Chunks(v)
@@ -645,7 +650,8 @@ function CP:UnpackDB(p)
 	local base = p.packedAt or time()
 	local db = { version = p.version, settings = p.settings or {}, vendor = {}, learned = {}, recipeCache = {}, realms = {},
 		shareImported = p.shareImported, shopping = p.shopping, shoppingMail = p.shoppingMail, blocked = p.blocked,
-		relay = p.relay, reports = p.reports, reportIds = p.reportIds, closes = p.closes, listGuard = p.listGuard }
+		relay = p.relay, reports = p.reports, reportIds = p.reportIds, closes = p.closes, listGuard = p.listGuard,
+		legacyProbe = p.legacyProbe, probes = p.probes, recipeItems = p.recipeItems }
 	Each(p.vendor, function(e)
 		local id, price = e:match("^(%w+)%.(%w+)$")
 		if id then db.vendor[Dec(id)] = Dec(price) end
@@ -846,6 +852,12 @@ local function AdoptCraftProfitDB(loaded, provisional, reason)
 	if provisional.closes and provisional.closes ~= loaded.closes then
 		loaded.closes = M.Append(loaded.closes or {}, provisional.closes, 10)
 	end
+	if provisional.legacyProbe and not loaded.legacyProbe then loaded.legacyProbe = provisional.legacyProbe end
+	if type(provisional.recipeItems) == "table" then
+		loaded.recipeItems = loaded.recipeItems or {}
+		for k, v in pairs(provisional.recipeItems) do if loaded.recipeItems[k] == nil then loaded.recipeItems[k] = v end end
+	end
+	if provisional.probes and not loaded.probes then loaded.probes = provisional.probes end
 	if provisional.listGuard and provisional.listGuard ~= loaded.listGuard then
 		loaded.listGuard = loaded.listGuard or {}
 		for key, guard in pairs(provisional.listGuard) do loaded.listGuard[key] = guard end
@@ -1052,6 +1064,9 @@ local function PrintStatus()
 		CP.settings.sortByProfit and "on" or "off", CP.settings.profitableOnly and "on" or "off",
 		CP.settings.craftIntermediates and "on" or "off", crafts,
 		CP.settings.trainerTags and "on" or "off")
+	local chef = CP.Legacy and CP.Legacy:MasterChefPoints()
+	CP:Print("Master Chef (legacy tree): %s.", chef and string.format("%d point%s, cooking counts a %d%% chance of one extra result",
+		chef, chef == 1 and "" or "s", chef * 10) or "not found, no extra results counted")
 end
 
 local function PrintHelp()
@@ -1076,6 +1091,7 @@ local function PrintHelp()
 	CP:Print("  /cf share [import] - state of the old cross-character cache (import: merge what it still holds again)")
 	CP:Print("  /cf blocked [clear] - what was on screen when the game blocked an action and named CraftProfit")
 	CP:Print("  /cf report - toggle making, carrying and passing on reports of those blocks to the author")
+	CP:Print("  /cf legacy - with the mouse on Master Chef in the legacy tree: what the game tells about it, saved for the author")
 	CP:Print("  /cf debug - toggle debug output")
 	CP:Print("  /cf reset confirm - wipe scan data and settings")
 end
@@ -1172,6 +1188,10 @@ local function HandleSlash(input)
 		else
 			CP:Print("usage: /cf dock below | right (now %s)", tostring(CP.settings.panelDock or "below"))
 		end
+	elseif cmd == "unlearned" then
+		if CP.Unlearned then CP.Unlearned:Check(rest) end
+	elseif cmd == "legacy" then
+		if CP.Legacy then CP.Legacy:Command(rest) end
 	elseif cmd == "trainer" then
 		if rest:lower() == "check" then
 			if CP.Trainer then CP.Trainer:Report() end

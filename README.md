@@ -40,6 +40,16 @@ can skip the scan. Pick a specific source in the options or with `/cf source`.
   window's Filter menu, the panel checkbox, or `/cf sort`.
 - **Profitable only**: show only recipes with a craft profit above zero (losses, break-even and missing prices are hidden). Toggle it
   in the Filter menu, the options, or `/cf profit`.
+- **One list**: Options > Profession window > Recipe list. All recipes in one list without category headers;
+  Favorites stay on top, unlearned recipes last under "Unlearned".
+- **Unlearned recipes**: Options > Profession window > Show unlearned recipes. Every recipe of the profession
+  you have not learned, grey with a padlock below the divider. Click one for its reagents, craft cost, worth
+  and profit, and where to learn it (CraftPath's recorded trainers and vendors, or the recipe item you saw on
+  the Auction House).
+- **Recipe items**: a pattern, plans or schematic tooltip shows the craft cost, what the crafted item is worth
+  (N/A when it binds when picked up) and the profit.
+- **Master Chef**: cooking profits count the legacy talent's extra-result chance, with your points read from the
+  legacy tree automatically. Bartering needs nothing: vendor prices are read from the merchant window, discount included.
 - **Craft reagents I can make**: reagents you have a recipe for (Bolt of Woolen Cloth, for example) are
   priced at their own craft cost when that is cheaper than buying. This also works through chains, for
   example ore → bar → tube → finished item. Open each profession once so its recipes are known.

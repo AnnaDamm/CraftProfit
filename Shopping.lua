@@ -150,9 +150,11 @@ function Shop:Items()
 		for i = 1, #order do
 			local it = order[i]
 			local sub = it.craftRecipeID and CP.Calc and CP.Calc:Get(it.craftRecipeID)
-			if sub and (sub.quantity or 0) > 0 then
+			-- the output a craft surely makes: Master Chef's extra result is a chance, not a promise
+			local made = sub and (sub.baseQuantity or sub.quantity) or 0
+			if made > 0 then
 				local toMake = math.max(0, it.need - it.have - it.mail)
-				local crafts = math.ceil(toMake / sub.quantity - 1e-9)
+				local crafts = math.ceil(toMake / made - 1e-9)
 				if crafts > it.crafts then
 					local more = crafts - it.crafts
 					it.crafts = crafts

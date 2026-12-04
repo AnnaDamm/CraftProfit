@@ -60,7 +60,7 @@ end
 
 function List:Active()
 	local s = CP.settings
-	return s and (s.sortByProfit or s.profitableOnly) and true or false
+	return s and (s.sortByProfit or s.profitableOnly or s.recipeList == "flat" or s.showUnlearned) and true or false
 end
 
 -- Someone else's list in the window: a linked profession from chat, a guild member's, an NPC's. A click on our
@@ -505,6 +505,250 @@ local function AnyUnlearned(items, from)
 	return false
 end
 
+---------------------------------------------------------------------------
+-- Unlearned recipes (Options: Show unlearned recipes)
+---------------------------------------------------------------------------
+-- The default list hides them (its "show unlearned" filter is off on Forever), but the client lists every recipe
+-- of the open profession in GetAllRecipeIDs, learned or not, with name and category (/cf unlearned, 2026-12-04:
+-- Tailoring 471, of them 139 learned). They are added to our list below the divider, in their categories (shown
+-- as unlearned, collapsed at first), the way the default list shows its unlearned section. Left out: test and
+-- retired spells, and a second spell of a recipe already learned (same name, or same item from the same
+-- reagents: an unlearned "Faction Banner" stood next to the learned one). Asking the game to open one does not
+-- open it (the recipe details stay on the recipe before), so a click shows CraftProfit's own page
+-- (Unlearned.lua). Their schematics stay out of the saved schematic cache.
+local EXCLUDED_NAMES = { "%[DNT%]", "^Test ", "^TEST ", "DEPRECATED", "Deprecated", "UNUSED", "%(OLD%)", "^OLD ", "^QA " }
+
+local function ExcludedName(name)
+	for _, pattern in ipairs(EXCLUDED_NAMES) do
+		if name:find(pattern) then return true end
+	end
+	return false
+end
+
+-- what a recipe makes from what: the same text means the same craft
+local function CraftSignature(recipeID)
+	local read = CP.Calc and CP.Calc.ReadSchematic
+	local sch = read and read(recipeID)
+	if type(sch) ~= "table" then return nil end
+	local basic = (Enum and Enum.CraftingReagentType and Enum.CraftingReagentType.Basic) or 0
+	local parts = {}
+	for _, slot in ipairs(sch.reagentSlotSchematics or {}) do
+		if slot.reagentType == basic and slot.required ~= false then
+			local first = slot.reagents and slot.reagents[1]
+			parts[#parts + 1] = tostring(first and first.itemID) .. "x" .. tostring(slot.quantityRequired or 1)
+		end
+	end
+	table.sort(parts)
+	local out = (type(sch.outputItemID) == "number" and sch.outputItemID > 0) and sch.outputItemID or 0
+	if out == 0 and #parts == 0 then return nil end
+	return out .. ":" .. table.concat(parts, ",")
+end
+
+-- The unlearned recipes of the open profession worth listing (copies of the game's recipe info), read once per
+-- profession and session.
+function List:Unlearned()
+	local T = C_TradeSkillUI
+	if not (T and T.GetAllRecipeIDs and T.GetRecipeInfo and T.GetBaseProfessionInfo) then return {} end
+	local ok, base = pcall(T.GetBaseProfessionInfo)
+	local key = ok and type(base) == "table" and base.professionID or nil
+	if not key then return {} end
+	local c = self.unlearnedCache
+	if c and c.key == key then return c.list end
+	local ok2, ids = pcall(T.GetAllRecipeIDs)
+	if not ok2 or type(ids) ~= "table" then return {} end
+	local learnedNames, learnedSigs, pending = {}, {}, {}
+	local noCache = CP.Calc and CP.Calc.noCache
+	for _, id in ipairs(ids) do
+		local ok3, info = pcall(T.GetRecipeInfo, id)
+		if ok3 and type(info) == "table" and type(info.name) == "string" then
+			if info.learned then
+				learnedNames[info.name:lower()] = true
+				local sig = CraftSignature(id)
+				if sig then learnedSigs[sig] = true end
+			elseif info.name ~= "" and not ExcludedName(info.name) then
+				pending[#pending + 1] = info
+			end
+		end
+	end
+	local list, set, seenNames = {}, {}, {}
+	for _, info in ipairs(pending) do
+		local id, lname = info.recipeID, info.name:lower()
+		if noCache then noCache[id] = true end
+		if not learnedNames[lname] and not seenNames[lname] then
+			local sig = CraftSignature(id)
+			if sig and not learnedSigs[sig] then
+				seenNames[lname] = true
+				local copy = {}
+				for k, v in pairs(info) do copy[k] = v end
+				copy.learned, copy.cpUnlearned = false, true
+				list[#list + 1] = copy
+				set[id] = copy
+			end
+		end
+	end
+	self.unlearnedCache = { key = key, list = list }
+	self.unlearnedSet = set
+	return list
+end
+
+local function UnlearnedCategory(categoryID)
+	local T = C_TradeSkillUI
+	if categoryID and T and T.GetCategoryInfo then
+		local ok, info = pcall(T.GetCategoryInfo, categoryID)
+		if ok and type(info) == "table" and type(info.name) == "string" and info.name ~= "" then
+			local copy = {}
+			for k, v in pairs(info) do copy[k] = v end
+			copy.unlearned = true
+			return copy
+		end
+	end
+	return { name = OTHER or "Other", categoryID = categoryID, uiOrder = 0, unlearned = true }
+end
+
+-- The unlearned recipes that pass what the list shows now (search text, Profitable only, the default list's
+-- "can craft" filters), in their categories after the divider.
+function List:AddUnlearned(items)
+	local T = C_TradeSkillUI
+	for _, name in ipairs({ "GetOnlyShowMakeableRecipes", "GetOnlyShowSkillUpRecipes", "GetOnlyShowFirstCraftRecipes" }) do
+		if T and type(T[name]) == "function" then
+			local ok, on = pcall(T[name])
+			if ok and on then return items end -- nothing unlearned can be crafted or give skill
+		end
+	end
+	local search = (self.search or ""):lower()
+	local only, sort = CP.settings.profitableOnly, CP.settings.sortByProfit
+	local listed, learned = self.listed or {}, self.learned or {}
+	local cats, order = {}, {}
+	for _, info in ipairs(self:Unlearned()) do
+		local id = info.recipeID
+		if listed[id] == nil and not learned[id] and (search == "" or tostring(info.name):lower():find(search, 1, true)) then
+			local net = UI:GetNet(id)
+			if net ~= nil then self.priced = (self.priced or 0) + 1 end
+			if not (only and (net == nil or net <= 0)) then
+				local catID = info.categoryID or 0
+				local c = cats[catID]
+				if not c then
+					c = { info = UnlearnedCategory(info.categoryID), recipes = {} }
+					cats[catID] = c
+					order[#order + 1] = catID
+				end
+				c.recipes[#c.recipes + 1] = { kind = "recipe", recipeID = id, info = info, net = net, data = {}, depth = 1 }
+			end
+		end
+	end
+	if #order == 0 then return items end
+	table.sort(order, function(a, b) return tostring(cats[a].info.name) < tostring(cats[b].info.name) end)
+	local hasDivider = false
+	for _, it in ipairs(items) do if it.kind == "divider" then hasDivider = true end end
+	if not hasDivider then items[#items + 1] = { kind = "divider", data = { isDivider = true, dividerHeight = 10 }, depth = 0 } end
+	for _, catID in ipairs(order) do
+		local c = cats[catID]
+		table.sort(c.recipes, function(a, b)
+			if sort and a.net ~= b.net then
+				if a.net == nil then return false end
+				if b.net == nil then return true end
+				return a.net > b.net
+			end
+			return tostring(a.info.name) < tostring(b.info.name)
+		end)
+		local children = { { kind = "pad", data = { topPadding = true, order = -1 }, depth = 1 } }
+		for _, r in ipairs(c.recipes) do children[#children + 1] = r end
+		children[#children + 1] = { kind = "pad", data = { bottomPadding = true, order = 1 }, depth = 1 }
+		local key = "cpUnlearned" .. tostring(catID)
+		local collapsed = self.collapsed[key]
+		if collapsed == nil then collapsed = true end -- like the default list's unlearned section
+		items[#items + 1] = { kind = "category", name = c.info.name, unlearned = true, key = key, collapsed = collapsed,
+			data = { categoryInfo = c.info }, depth = 0, children = children }
+	end
+	return items
+end
+
+-- An unlearned recipe of ours: the click shows CraftProfit's page for it instead of asking the game.
+function List:IsUnlearned(recipeID)
+	return recipeID ~= nil and self.unlearnedSet ~= nil and self.unlearnedSet[recipeID] ~= nil
+		and not (self.learned and self.learned[recipeID]) and true or false
+end
+
+function List:ShowUnlearned(recipeID)
+	self.unlearnedShown = recipeID
+	if CP.Unlearned then CP.Unlearned:ShowPanel(recipeID) end
+	self:Draw()
+end
+
+function List:HideUnlearned()
+	if not self.unlearnedShown then return end
+	self.unlearnedShown = nil
+	if CP.Unlearned then CP.Unlearned:HidePanel() end
+	if self.frame and self.frame:IsShown() then self:Draw() end
+end
+
+-- "One list" (Options: Recipe list): the categories' recipes in one list under one header, Favorites kept on
+-- top as Blizzard has them. Recipes not learned yet go below the divider under a header of their own, so they
+-- do not mix with the ones that can be crafted. A recipe is listed once (Blizzard can list it in two categories).
+-- Sorted by name, or by profit with "Sort by profit" on (unpriced ones by name after the priced).
+local ALL, UNLEARNED = -2, -3 -- our own header IDs, like FAVORITES not a real category
+
+local function Synthetic(name, id, unlearned, recipes, collapsed)
+	local children = { { kind = "pad", data = { topPadding = true, order = -1 }, depth = 1 } }
+	for _, r in ipairs(recipes) do children[#children + 1] = r end
+	children[#children + 1] = { kind = "pad", data = { bottomPadding = true, order = 1 }, depth = 1 }
+	local data = { categoryInfo = { name = name, categoryID = id, uiOrder = 0, unlearned = unlearned or nil } }
+	return { kind = "category", name = name, unlearned = unlearned, key = id, collapsed = collapsed and true or false,
+		data = data, depth = 0, children = children }
+end
+
+function List:OneList(items)
+	local sort = CP.settings.sortByProfit
+	local out, learned, unlearned, seen, divider = {}, {}, {}, {}, nil
+	local unlearnedOpen = false -- Blizzard's unlearned categories start collapsed; ours follows while all are
+	local function Walk(list, inUnlearned)
+		for _, it in ipairs(list) do
+			if it.kind == "category" then
+				Walk(it.children, inUnlearned or it.unlearned)
+			elseif it.kind == "recipe" and not seen[it.recipeID] then
+				seen[it.recipeID] = true
+				it.depth = 1
+				local bucket = (it.info.learned == false or (inUnlearned and it.info.learned ~= true)) and unlearned or learned
+				bucket[#bucket + 1] = it
+			elseif it.kind == "divider" then
+				divider = divider or it
+			end
+		end
+	end
+	for _, it in ipairs(items) do
+		if it.kind == "category" and it.key == FAVORITES then
+			out[#out + 1] = it
+		elseif it.kind == "category" then
+			if it.unlearned and not it.collapsed then unlearnedOpen = true end
+			Walk({ it }, false)
+		elseif it.kind == "recipe" then
+			Walk({ it }, false)
+		elseif it.kind == "divider" then
+			divider = divider or it
+		end
+	end
+	local function Order(a, b)
+		if sort and a.net ~= b.net then
+			if a.net == nil then return false end
+			if b.net == nil then return true end
+			return a.net > b.net
+		end
+		local an, bn = tostring(a.info.name or ""), tostring(b.info.name or "")
+		if an ~= bn then return an < bn end
+		return a.recipeID < b.recipeID
+	end
+	table.sort(learned, Order)
+	table.sort(unlearned, Order)
+	if #learned > 0 then
+		out[#out + 1] = Synthetic("All recipes", ALL, false, learned, self.collapsed[ALL])
+	end
+	if #unlearned > 0 then
+		-- no divider: its "Unlearned" label would only repeat the header
+		out[#out + 1] = Synthetic("Unlearned", UNLEARNED, true, unlearned, self.collapsed[UNLEARNED] == nil and not unlearnedOpen or self.collapsed[UNLEARNED])
+	end
+	return out
+end
+
 -- The tree of what our list shows, read from Blizzard's list.
 function List:BuildTree(dataProvider)
 	if not dataProvider or type(dataProvider.GetRootNode) ~= "function" then return {} end
@@ -535,6 +779,8 @@ function List:BuildTree(dataProvider)
 	for i = #items, 1, -1 do
 		if items[i].kind == "divider" and (i == 1 or not AnyUnlearned(items, i + 1)) then table.remove(items, i) end
 	end
+	if CP.settings.showUnlearned then items = self:AddUnlearned(items) end
+	if CP.settings.recipeList == "flat" then items = self:OneList(items) end
 	return items
 end
 
@@ -683,6 +929,11 @@ end
 -- is rebuilding does nothing; the next click works.
 function List:Select(recipeID)
 	if not recipeID or self:External() then return false end
+	if self:IsUnlearned(recipeID) then
+		self:ShowUnlearned(recipeID)
+		return true
+	end
+	self:HideUnlearned()
 	local session = Safe(self.Session, self)
 	if session and Safe(self.Guarded, self, session) then
 		-- the game closed this kind of session inside a request before: not asked again, the default list takes over
@@ -754,6 +1005,7 @@ end
 
 -- Selected in our list: the recipe the form shows, or the one just clicked until the form follows.
 function List:IsSelected(recipeID)
+	if self.unlearnedShown then return recipeID ~= nil and recipeID == self.unlearnedShown end
 	local selected = self:SelectedRecipe()
 	-- a click that the game never answers must not hide the real selection for good
 	if self.pending and (selected == self.pending or (GetTime and GetTime() - (self.pendingAt or 0) > PENDING_SECONDS)) then
@@ -819,8 +1071,10 @@ local function CreateRow(parent, index)
 		local r = self.cpRow
 		if not r or r.kind == "divider" then return end
 		self.Hover:Show()
+		if r.kind == "recipe" and r.info and r.info.cpUnlearned then
+			List.UnlearnedTooltip(self, r.info) -- defined further down
 		-- a name that does not fit is shown in full
-		if r.kind == "recipe" and self.cpTruncated and GameTooltip then
+		elseif r.kind == "recipe" and self.cpTruncated and GameTooltip then
 			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 			GameTooltip:AddLine(r.info.name, 1, 1, 1)
 			GameTooltip:Show()
@@ -949,7 +1203,7 @@ local function DrawRow(row, r, selected)
 
 	-- how many you can craft
 	local countWidth = 0
-	if C_TradeSkillUI and C_TradeSkillUI.GetCraftableCount then
+	if C_TradeSkillUI and C_TradeSkillUI.GetCraftableCount and not info.cpUnlearned then
 		local ok, count = pcall(C_TradeSkillUI.GetCraftableCount, r.recipeID)
 		if ok and type(count) == "number" and count > 0 then
 			row.Count:SetText(string.format(" [%d] ", count))
@@ -1087,6 +1341,35 @@ local function RecipeClicked(button, buttonName, info)
 	ClickSound()
 end
 
+-- An unlearned recipe on a default-look row. The row's own setup already greys the name (it reads learned = false);
+-- the padlock the default list puts on recipes you cannot craft is added, and no craftable count.
+local function UnlearnedTooltip(owner, info)
+	if not (GameTooltip and info) then return end
+	GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+	GameTooltip:AddLine(info.name or "?", 1, 1, 1)
+	if CP.Unlearned then CP.Unlearned:AddTooltipLines(GameTooltip, info.recipeID) end
+	GameTooltip:Show()
+end
+
+local function UnlearnedLook(button, info)
+	if not (info and info.cpUnlearned) then return end
+	if button.Count then button.Count:Hide() end
+	local lock = button.LockedIcon
+	if not lock then return end
+	lock:ClearAllPoints()
+	lock:SetPoint("RIGHT")
+	lock:SetScript("OnClick", function(_, name, down) button:Click(name, down) end)
+	lock:SetScript("OnEnter", function()
+		if HIGHLIGHT_FONT_COLOR and button.SetLabelFontColors then button:SetLabelFontColors(HIGHLIGHT_FONT_COLOR) end
+		UnlearnedTooltip(button, info)
+	end)
+	lock:Show()
+	local width = (button:GetWidth() or 0) - (lock:GetWidth() or 0) - 30
+	if width > 30 and button.Label then button.Label:SetWidth(math.min(width, button.Label:GetStringWidth() or width)) end
+end
+List.UnlearnedLook = UnlearnedLook
+List.UnlearnedTooltip = UnlearnedTooltip
+
 function List:EnsureNative()
 	if self.native then return true end
 	if self.nativeFailed or not NativeAvailable() then return false end
@@ -1118,13 +1401,16 @@ function List:EnsureNative()
 			elseif data.recipeInfo then
 				factory("ProfessionsRecipeListRecipeTemplate", function(button, node)
 					button:Init(node, false)
+					UnlearnedLook(button, data.recipeInfo)
 					button:SetSelected(List:IsSelected(data.recipeInfo.recipeID))
 					UI:UpdateRow(button, node) -- the profit tag, as on the default rows
 					button:SetScript("OnClick", function(button, buttonName) RecipeClicked(button, buttonName, data.recipeInfo) end)
 					-- the default hover, without announcing it to the rest of the UI
 					button:SetScript("OnEnter", function()
 						if HIGHLIGHT_FONT_COLOR then button:SetLabelFontColors(HIGHLIGHT_FONT_COLOR) end
-						if button.Label:IsTruncated() then
+						if data.recipeInfo.cpUnlearned then
+							UnlearnedTooltip(button, data.recipeInfo)
+						elseif button.Label:IsTruncated() then
 							GameTooltip:SetOwner(button.Label, "ANCHOR_RIGHT")
 							GameTooltip:AddLine(data.recipeInfo.name, 1, 1, 1)
 							GameTooltip:Show()
@@ -1224,6 +1510,7 @@ function List:NativeUpdateRows()
 		if data and data.recipeInfo then
 			-- the row's own setup again, on the same frame: name colour, skill-up arrow, craftable count
 			if type(frame.Init) == "function" then pcall(frame.Init, frame, node, false) end
+			pcall(UnlearnedLook, frame, data.recipeInfo)
 			UI:UpdateRow(frame, node)
 			if type(frame.SetSelected) == "function" then frame:SetSelected(List:IsSelected(data.recipeInfo.recipeID)) end
 		end
@@ -1255,8 +1542,12 @@ function List:Populate()
 		end
 	end
 	Add(dp:GetRootNode(), self.tree or {})
-	local retain = ScrollBoxConstants and ScrollBoxConstants.RetainScrollPosition
-	self.box:SetDataProvider(dp, retain)
+	-- like the default list: a new search starts at the top. Kept, the scroll position of a long list (One
+	-- list) pointed past the end of the few results, and the box showed nothing new until the next rebuild.
+	local keep = ScrollBoxConstants and ScrollBoxConstants.RetainScrollPosition
+	if self.searchChanged then keep = ScrollBoxConstants and ScrollBoxConstants.DiscardScrollPosition end
+	self.searchChanged = nil
+	self.box:SetDataProvider(dp, keep)
 	self.sig = sig
 end
 
@@ -1287,9 +1578,19 @@ function List:Refresh(dataProvider)
 	if guard then Safe(self.GuardNotice, self, guard, guardKey, guardSession) end
 	if not self:Active() or empty or self:External() or guard then
 		self.rows = {}
+		self:HideUnlearned()
 		if self.frame then self.frame:Hide() end
 		if self.covered then self:Cover(false) end
 		return false
+	end
+
+	-- the default list's search text (read only): a new search starts at the top of the list
+	local page = Blizzard()
+	local search = page and page.RecipeList and page.RecipeList.SearchBox
+	local text = search and type(search.GetText) == "function" and select(2, pcall(search.GetText, search)) or ""
+	if type(text) ~= "string" then text = "" end
+	if text ~= (self.search or "") then
+		self.search, self.searchChanged, self.offset = text, true, 0
 	end
 
 	local ok, rows = pcall(self.Build, self, dataProvider)
@@ -1301,6 +1602,7 @@ function List:Refresh(dataProvider)
 		return false
 	end
 	self.rows = rows
+	if self.unlearnedShown and not self:IsUnlearned(self.unlearnedShown) then self:HideUnlearned() end
 	local f = self:Ensure()
 	if not f then return false end
 	-- above Blizzard's rows, whatever level they were given
@@ -1416,7 +1718,12 @@ function List:FavoriteChanged(isFavorite, recipeID)
 	if self.frame and self.frame:IsShown() then self:Refresh() end
 end
 CP:RegisterEvent("TRADE_SKILL_FAVORITES_CHANGED", function(_, isFavorite, recipeID) List:FavoriteChanged(isFavorite, recipeID) end)
-CP:RegisterEvent("TRADE_SKILL_CLOSE", function() List.learned, List.favorite, List.favInfo, List.worked = nil, nil, nil, nil end)
+CP:RegisterEvent("TRADE_SKILL_CLOSE", function()
+	List.learned, List.favorite, List.favInfo, List.worked = nil, nil, nil, nil
+	List:HideUnlearned()
+end)
+-- another profession: its own unlearned recipes, and the page of the old one goes
+CP:RegisterEvent("TRADE_SKILL_DATA_SOURCE_CHANGED", function() List:HideUnlearned() end)
 CP:RegisterEvent("BAG_UPDATE_DELAYED", function()
 	if not (List.frame and List.frame:IsShown()) then return end
 	if List.native then List:Refresh() else List:Draw() end
