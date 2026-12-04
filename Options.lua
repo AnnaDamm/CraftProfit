@@ -260,11 +260,18 @@ local PAD, SUB, ROW_H, ROW_W, LABEL_X, DROPDOWN_W, CONTROL_X = 8, 15, 34, 600, 3
 Options.PAGE_W = ROW_W + 2 * PAD
 
 -- A dropdown: the game's Options dropdown (WowStyle2DropdownTemplate) as a frame of CraftProfit's, without
--- the < > buttons next to it (those step through the values). Its menu is built by the menu system inside
--- securecallfunction, so it marks nothing of the game's as ours. Without that template (another client, the
--- test harness): a button that opens a plain list of the choices under it.
+-- the < > buttons next to it (those step through the values); the profession window's (WowStyle1) when a client
+-- lacks it. Its menu is built by the menu system inside securecallfunction, so it marks nothing of the game's
+-- as ours. Without either (the test harness): a button that opens a plain list of the choices under it.
+local DROPDOWN_TEMPLATES = { "WowStyle2DropdownTemplate", "WowStyle1DropdownTemplate" }
 local function Dropdown(parent, item)
-	local ok, dd = pcall(CreateFrame, "DropdownButton", nil, parent, "WowStyle2DropdownTemplate")
+	local ok, dd
+	for _, template in ipairs(DROPDOWN_TEMPLATES) do
+		ok, dd = pcall(CreateFrame, "DropdownButton", nil, parent, template)
+		if ok and dd and type(dd.SetupMenu) == "function" then break end
+		if ok and dd then dd:Hide() end
+		ok, dd = false, nil
+	end
 	if ok and dd and type(dd.SetupMenu) == "function" then
 		dd:SetWidth(DROPDOWN_W)
 		dd:SetupMenu(function(_, root)
@@ -352,7 +359,12 @@ function Options:Build(parent)
 			local h = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
 			h:SetJustifyH("LEFT")
 			h:SetText(item.label)
-			elements[#elements + 1] = { header = h }
+			-- the gold divider the default UI draws under its section titles (the recipe list's "Unlearned")
+			local line = parent:CreateTexture(nil, "ARTWORK")
+			if not (line.SetAtlas and pcall(line.SetAtlas, line, "Options_HorizontalDivider", false)) then line:SetColorTexture(1, 0.82, 0, 0.3) end
+			Call(line, "SetVertexColor", 1, 0.82, 0, 0.6)
+			line:SetHeight(2)
+			elements[#elements + 1] = { header = h, line = line }
 		else
 			-- the row: hover the name for the explanation, like the game's rows
 			local row = CreateFrame("Frame", nil, parent)
@@ -394,9 +406,13 @@ function Options:Build(parent)
 		local y, first = 0, true
 		for _, e in ipairs(elements) do
 			if e.header then
+				local top = y - (first and 4 or 18)
 				e.header:ClearAllPoints()
-				e.header:SetPoint("TOPLEFT", parent, "TOPLEFT", PAD + 7, y - (first and 4 or 16))
-				y = y - (first and 33 or 45)
+				e.header:SetPoint("TOPLEFT", parent, "TOPLEFT", PAD + 7, top)
+				e.line:ClearAllPoints()
+				e.line:SetPoint("TOPLEFT", parent, "TOPLEFT", PAD + 2, top - 22)
+				e.line:SetPoint("TOPRIGHT", parent, "TOPLEFT", PAD + ROW_W - 10, top - 22)
+				y = top - 32
 				first = false
 			else
 				local c = e.control
@@ -426,10 +442,21 @@ function Options:Build(parent)
 end
 
 -- A frame holding a scrollable copy of the controls. Refreshed whenever it is shown or a setting changes.
-function Options:MakePage(frame, top)
-	local scroll = CreateFrame("ScrollFrame", nil, frame, "UIPanelScrollFrameTemplate")
-	scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", 4, top or -4)
-	scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -28, 6)
+-- The scroll bar: the default UI's thin one (ScrollFrameTemplate, as in the profession window) when the client
+-- has it, the old panel one otherwise.
+local function ScrollFrame(parent)
+	local ok, scroll = pcall(CreateFrame, "ScrollFrame", nil, parent, "ScrollFrameTemplate")
+	if ok and scroll and scroll.ScrollBar then return scroll end
+	if ok and scroll then scroll:Hide() end
+	return CreateFrame("ScrollFrame", nil, parent, "UIPanelScrollFrameTemplate")
+end
+
+-- area: where the scrolled rows go (default: frame itself), e.g. an inset of the window
+function Options:MakePage(frame, top, area)
+	area = area or frame
+	local scroll = ScrollFrame(area)
+	scroll:SetPoint("TOPLEFT", area, "TOPLEFT", 4, top or -4)
+	scroll:SetPoint("BOTTOMRIGHT", area, "BOTTOMRIGHT", -24, 6)
 	local content = CreateFrame("Frame", nil, scroll)
 	content:SetSize(self.PAGE_W, 400)
 	Call(scroll, "SetScrollChild", content)
@@ -484,18 +511,142 @@ function Options:Setup()
 	end
 end
 
--- /cf options: CraftProfit's own window (the same controls as the page in Options > AddOns)
+---------------------------------------------------------------------------
+-- Changelog tab
+---------------------------------------------------------------------------
+-- CP.CHANGELOG (Changelog.lua) is CHANGELOG.md as text: the test harness writes it from the file, so the
+-- tab shows what the CurseForge page shows. "## x.y.z" lines are versions, "- " lines start an entry.
+
+-- { { version, { entry, ... } }, ... } from the markdown
+function Options:ChangelogEntries(text)
+	local out, cur, entry = {}, nil, nil
+	for line in ((text or CP.CHANGELOG or "") .. "\n"):gmatch("([^\n]*)\n") do
+		line = line:gsub("\r$", "")
+		local version = line:match("^##%s+(.+)$")
+		if version then
+			cur = { version, {} }
+			out[#out + 1] = cur
+			entry = nil
+		elseif cur then
+			local first = line:match("^%-%s+(.+)$")
+			local more = line:match("^%s+(%S.*)$")
+			if first then
+				entry = first
+				cur[2][#cur[2] + 1] = entry
+			elseif more and entry then
+				entry = entry .. " " .. more
+				cur[2][#cur[2]] = entry
+			else
+				entry = nil
+			end
+		end
+	end
+	-- markdown marks read as plain text: `code`, **bold**
+	for _, v in ipairs(out) do
+		for i, e in ipairs(v[2]) do v[2][i] = e:gsub("`", ""):gsub("%*%*", "") end
+	end
+	return out
+end
+
+local function TextHeight(fs, fallbackLines)
+	local ok, h = Call(fs, "GetStringHeight")
+	if ok and type(h) == "number" and h > 0 then return h end
+	return 14 * (fallbackLines or 1)
+end
+
+function Options:BuildChangelog(content)
+	local width = self.PAGE_W - 2 * PAD - 20
+	local y = -4
+	for i, v in ipairs(self:ChangelogEntries()) do
+		local h = content:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
+		h:SetPoint("TOPLEFT", content, "TOPLEFT", PAD + 7, y - (i == 1 and 0 or 14))
+		h:SetJustifyH("LEFT")
+		h:SetText(v[1])
+		y = y - (i == 1 and 0 or 14) - 22
+		local line = content:CreateTexture(nil, "ARTWORK")
+		if not (line.SetAtlas and pcall(line.SetAtlas, line, "Options_HorizontalDivider", false)) then line:SetColorTexture(1, 0.82, 0, 0.3) end
+		Call(line, "SetVertexColor", 1, 0.82, 0, 0.6)
+		line:SetHeight(2)
+		line:SetPoint("TOPLEFT", content, "TOPLEFT", PAD + 2, y)
+		line:SetPoint("TOPRIGHT", content, "TOPLEFT", PAD + 2 + width + 10, y)
+		y = y - 10
+		for _, e in ipairs(v[2]) do
+			local dot = content:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+			dot:SetPoint("TOPLEFT", content, "TOPLEFT", PAD + 12, y)
+			dot:SetText("-")
+			local fs = content:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+			fs:SetPoint("TOPLEFT", content, "TOPLEFT", PAD + 24, y)
+			fs:SetWidth(width - 14)
+			fs:SetJustifyH("LEFT")
+			Call(fs, "SetWordWrap", true)
+			fs:SetText(e)
+			y = y - TextHeight(fs, math.ceil(#e / 90)) - 8
+		end
+	end
+	content:SetHeight(-y + 8)
+end
+
+function Options:MakeChangelog(area)
+	local scroll = ScrollFrame(area)
+	scroll:SetPoint("TOPLEFT", area, "TOPLEFT", 4, -4)
+	scroll:SetPoint("BOTTOMRIGHT", area, "BOTTOMRIGHT", -24, 6)
+	local content = CreateFrame("Frame", nil, scroll)
+	content:SetSize(self.PAGE_W, 400)
+	Call(scroll, "SetScrollChild", content)
+	local built = false
+	local function Ready()
+		if built then return end
+		built = true
+		self:BuildChangelog(content)
+	end
+	area:HookScript("OnShow", Ready)
+	if area:IsShown() then Ready() end
+	area.cpReady = Ready
+	return area
+end
+
+-- A tab of the default Options window (MinimalTabTemplate: "Game", "AddOns"); a panel button without it.
+local function Tab(parent, text)
+	local ok, b = pcall(CreateFrame, "Button", nil, parent, "MinimalTabTemplate")
+	if ok and b and b.Text and type(b.SetSelected) == "function" then
+		b.Text:SetText(text)
+		b:SetWidth((b.Text:GetStringWidth() or 60) + 40)
+		b.cpSelect = function(self, on) pcall(self.SetSelected, self, on) end
+		return b
+	end
+	if ok and b then b:Hide() end
+	b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+	b:SetSize(100, 22)
+	b:SetText(text)
+	b.cpSelect = function(self, on) self:SetEnabled(not on) end
+	return b
+end
+
+function Options:ShowTab(name)
+	local f = self.window
+	if not f then return end
+	self.tab = name
+	f.OptionsArea:SetShown(name == "options")
+	f.ChangelogArea:SetShown(name == "changelog")
+	if name == "changelog" and f.ChangelogArea.cpReady then f.ChangelogArea.cpReady() end
+	f.OptionsTab:cpSelect(name == "options")
+	f.ChangelogTab:cpSelect(name == "changelog")
+end
+
+-- /cf options: CraftProfit's own window (the same controls as the page in Options > AddOns), built like the
+-- game's Options window: its frame (SettingsFrameTemplate: flat background, no portrait) and tabs, "Options" and
+-- "Changelog". The older frames stand in on a client without it.
 function Options:Open()
 	if not self.window then
 		local f
-		for _, template in ipairs({ "BasicFrameTemplateWithInset", "ButtonFrameTemplate" }) do
+		for _, template in ipairs({ "SettingsFrameTemplate", "PortraitFrameTemplate", "ButtonFrameTemplate", "BasicFrameTemplateWithInset" }) do
 			local ok, frame = pcall(CreateFrame, "Frame", "CraftProfitOptionsWindow", UIParent, template)
 			if ok and frame then f = frame break end
 		end
 		f = f or CreateFrame("Frame", "CraftProfitOptionsWindow", UIParent)
 		f:Hide() -- a new frame starts shown; the toggle below opens it
 		CP:HideFromGamepad(f)
-		f:SetSize(self.PAGE_W + 36, 600)
+		f:SetSize(self.PAGE_W + 44, 640)
 		f:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
 		Call(f, "SetFrameStrata", "DIALOG")
 		Call(f, "SetMovable", true)
@@ -504,14 +655,60 @@ function Options:Open()
 		Call(f, "RegisterForDrag", "LeftButton")
 		f:SetScript("OnDragStart", function(self) Call(self, "StartMoving") end)
 		f:SetScript("OnDragStop", function(self) Call(self, "StopMovingOrSizing") end)
-		local title = f.TitleText or (f.TitleContainer and f.TitleContainer.TitleText)
-		if title then title:SetText("CraftProfit options") end
+		if f.Inset then Call(f.Inset, "Hide") end
+		local titleText = "CraftProfit" .. (CP.version and CP.version ~= "dev" and (" " .. CP.version) or "")
+		local title = (f.NineSlice and f.NineSlice.Text) or f.TitleText or (f.TitleContainer and f.TitleContainer.TitleText)
+		if type(f.SetTitle) == "function" then
+			pcall(f.SetTitle, f, titleText)
+		elseif title then
+			title:SetText(titleText)
+		end
+		local portrait = (f.PortraitContainer and f.PortraitContainer.portrait) or f.portrait
+		if portrait then
+			if type(f.SetPortraitToAsset) == "function" then
+				pcall(f.SetPortraitToAsset, f, "Interface\\Icons\\INV_Misc_Coin_01")
+			elseif SetPortraitToTexture then
+				pcall(SetPortraitToTexture, portrait, "Interface\\Icons\\INV_Misc_Coin_01")
+			end
+		end
+		f.CloseButton = f.CloseButton or f.ClosePanelButton
 		if not f.CloseButton then
 			f.CloseButton = CreateFrame("Button", nil, f, "UIPanelCloseButton")
 			f.CloseButton:SetPoint("TOPRIGHT", f, "TOPRIGHT", -4, -4)
 		end
-		self:MakePage(f, -30)
+		if UISpecialFrames then table.insert(UISpecialFrames, "CraftProfitOptionsWindow") end -- Escape closes it
+
+		-- tabs where the game's Options window has Game / AddOns
+		local tabX = portrait and 66 or 32
+		f.OptionsTab = Tab(f, "Options")
+		f.OptionsTab:SetPoint("TOPLEFT", f, "TOPLEFT", tabX, -27)
+		f.ChangelogTab = Tab(f, "Changelog")
+		f.ChangelogTab:SetPoint("TOPLEFT", f.OptionsTab, "TOPRIGHT", 5, 0)
+		f.OptionsTab:SetScript("OnClick", function() Options:ShowTab("options") end)
+		f.ChangelogTab:SetScript("OnClick", function() Options:ShowTab("changelog") end)
+		local rule = f:CreateTexture(nil, "ARTWORK")
+		if not (rule.SetAtlas and pcall(rule.SetAtlas, rule, "Options_HorizontalDivider", false)) then rule:SetColorTexture(1, 0.82, 0, 0.3) end
+		rule:SetHeight(2)
+		rule:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -64)
+		rule:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -64)
+
+		for _, key in ipairs({ "OptionsArea", "ChangelogArea" }) do
+			local area = CreateFrame("Frame", nil, f)
+			area:SetPoint("TOPLEFT", f, "TOPLEFT", 10, -70)
+			area:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -8, 8)
+			f[key] = area
+		end
 		self.window = f
+		self:MakePage(f, -4, f.OptionsArea)
+		f.ChangelogArea:Hide()
+		self:MakeChangelog(f.ChangelogArea)
+		self:ShowTab("options")
+		-- an open plain-list dropdown goes with the window
+		f:HookScript("OnHide", function()
+			for _, c in ipairs(Options.controls or {}) do
+				if c.frame.cpList then c.frame.cpList:Hide() end
+			end
+		end)
 	end
 	self.window:SetShown(not self.window:IsShown())
 end

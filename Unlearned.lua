@@ -231,6 +231,56 @@ local function ItemIcon(itemID)
 	return get and Call(get, itemID) or nil
 end
 
+-- Recipe items in CraftProfit's Auction House scans: [recipeID] = itemID. The scanned items that are recipes
+-- (GetItemInfoInstant: no server call) are matched to the recipe they teach the way the recipe tooltips do
+-- (Tooltip:RecipeFor, by name and profession). Built once per scan; items whose name has not loaded yet are
+-- tried again on the next look (GET_ITEM_INFO_RECEIVED draws the page again).
+local RECIPE_CLASS = 9
+function Unlearned:ScannedRecipeItems()
+	local realm = CP.GetRealmDB and CP:GetRealmDB()
+	if not (realm and type(realm.prices) == "table") then return {} end
+	local c = self.scanIndex
+	if c and c.scan == realm.lastScan and not c.pending then return c.map end
+	if not (c and c.scan == realm.lastScan) then
+		local instant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+		local items = {}
+		if instant then
+			for itemID in pairs(realm.prices) do
+				if select(6, Call(instant, itemID)) == RECIPE_CLASS then items[#items + 1] = itemID end
+			end
+		end
+		c = { scan = realm.lastScan, items = items, map = {} }
+	end
+	local pending = false
+	local Tip = CP.Tooltip
+	for _, itemID in ipairs(c.items) do
+		if Tip and Tip.RecipeFor then
+			local recipeID, state = Tip:RecipeFor(itemID)
+			if recipeID then
+				c.map[recipeID] = itemID
+			elseif state == "scanning" or (Tip.recipeOf and Tip.recipeOf[itemID] == nil) then
+				pending = true -- name lookup still building, or the item's name not loaded yet
+				ItemName(itemID)
+			end
+		end
+	end
+	c.pending = pending
+	self.scanIndex = c
+	return c.map
+end
+
+-- The recipe's item when the last Auction House scan saw it listed: itemID, lowest buyout, seconds since.
+-- An item the last scan did not see is not offered (it may have sold).
+function Unlearned:AuctionOffer(recipeID)
+	local realm = CP.GetRealmDB and CP:GetRealmDB()
+	if not (realm and type(realm.prices) == "table") then return nil end
+	local itemID = self:ScannedRecipeItems()[recipeID] or (CP.db and CP.db.recipeItems and CP.db.recipeItems[recipeID])
+	local rec = itemID and realm.prices[itemID]
+	if not (rec and type(rec[1]) == "number" and rec[1] > 0 and (rec[2] or 0) > 0 and rec[3]) then return nil end
+	if realm.lastScan and rec[3] < realm.lastScan then return nil end
+	return itemID, rec[1], time() - rec[3]
+end
+
 -- { { "Trainer", "Godan, Orgrimmar, The Drag - skill 150 - 1g" }, ... }, empty when nothing is known
 function Unlearned:Sources(recipeID)
 	local out = {}
@@ -244,9 +294,12 @@ function Unlearned:Sources(recipeID)
 		if type(src[2]) == "number" and src[2] > 0 then bits[#bits + 1] = CP:FormatMoney(src[2]) end
 		out[#out + 1] = { npc.kind == "vendor" and "Vendor" or "Trainer", table.concat(bits, " - ") }
 	end
-	local itemID = CP.db and CP.db.recipeItems and CP.db.recipeItems[recipeID]
-	if itemID then
-		out[#out + 1] = { "Recipe item", ItemName(itemID) or ("item " .. itemID) }
+	local offer, price, age = self:AuctionOffer(recipeID)
+	if offer then
+		out[#out + 1] = { "Auction House", string.format("can be bought for %s (scan %s)", CP:FormatMoney(price), CP:FormatAge(age)) }
+	else
+		local itemID = CP.db and CP.db.recipeItems and CP.db.recipeItems[recipeID]
+		if itemID then out[#out + 1] = { "Recipe item", ItemName(itemID) or ("item " .. itemID) } end
 	end
 	return out
 end

@@ -3,7 +3,7 @@
 ## Notes: Craft cost and profit for every recipe, directly in the profession window. Price sources: own AH scan, Auctionator, TSM.
 ## Author: Vystery
 ## X-License: All Rights Reserved
-## Version: 0.6.0
+## Version: 0.6.1
 ## SavedVariables: CraftProfitDB
 ## SavedVariablesPerCharacter: CraftProfitCharDB
 ## OptionalDeps: Auctionator, TradeSkillMaster
@@ -27,3 +27,4 @@ Legacy.lua
 Unlearned.lua
 Options.lua
 Demo.lua
+Changelog.lua

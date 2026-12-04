@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1
+
+- The options window (/cf options) is built like the game's own Options window: the same frame and tabs, and a
+  divider under each section. A new Changelog tab lists what changed in every version. Escape closes the window.
+- Unlearned recipes: when your last Auction House scan saw the recipe item listed, the recipe's hover and page
+  say "Auction House: can be bought for" its lowest buyout, with how old the scan is.
+
 ## 0.6.0
 
 - New option: Show unlearned recipes (Options > Profession window). The recipe list also shows the recipes of
