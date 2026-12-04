@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.5.20
+
+- Fixed: with "Craft reagents" on, the shopping list still told you to buy reagents that the profit was worked
+  out as crafting yourself (Copper Bar instead of Copper Ore). It now counts what you already have, lists the
+  reagents for the rest (several levels down when those are crafted too), and shows the crafted reagent as
+  "craft Nx" without searching for it or adding it to the cost.
+- Fixed: for some players the profession window closed every time they clicked a recipe in the list sorted by
+  profit (all reports so far are Leatherworking). The game ends the profession session when CraftProfit asks
+  it to show the recipe; why it does that for some sessions and not for others is still being worked out.
+  CraftProfit now notices it the first time, tells you, and from then on leaves that recipe list to the game
+  for that profession on that character: not sorted by profit, clicks work as usual, profit tags stay. So the
+  window closes once at most. `/cf sort retry` brings the sorted list back.
+- Fixed: 0.5.19 said "the profession window closed after CraftProfit asked the game to open a recipe" and sent
+  a report when you had closed the window yourself with its close button, or opened another window, within ten
+  seconds of clicking a recipe. Only a close the game makes while CraftProfit is asking it for a recipe is
+  told and reported now.
+- Changed: the report of such a close now carries what is needed to find the cause: the profession's spells,
+  which of them the game has in use, and the spell cast as the window opened. When the sorted list then works
+  for the same profession opened another way, CraftProfit says so and a short note goes to the author as well
+  (`/cf report` turns reports off).
+- Changed: the window closes listed by `/cf blocked` are kept when you reload or log out.
+- Fixed: with TSM as the price source, the profit panel's header said "no data" even when the recipe had a
+  TSM price. It now shows how old TSM's data is, the same time TSM's own tooltip shows ("TradeSkillMaster ·
+  2h"). When that time cannot be read, it shows just "TradeSkillMaster"; "no data" only shows when there is
+  no sale price.
+
 ## 0.5.19
 
 - Fixed: with "Sort by profit" or "Profitable only" on, a recipe's skill-up arrow kept its old colour after a

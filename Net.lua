@@ -246,10 +246,21 @@ end
 
 -- The record as text, as /cf blocked shows it, with the taint summary taken when it happened.
 local function ReportText(rec)
-	local text = CP.Blocked and CP.Blocked:Line(rec) or tostring(rec.fn)
-	if type(rec.stack) == "string" and rec.stack ~= "" then text = text .. "\n" .. rec.stack end
-	if type(rec.taint) == "string" and rec.taint ~= "" then text = text .. "\n" .. rec.taint end
-	if type(rec.trail) == "string" and rec.trail ~= "" then text = text .. "\nevents:\n" .. rec.trail end
+	local B = CP.Blocked
+	local text = B and B:Line(rec) or tostring(rec.fn)
+	if rec.kind == "closed" or rec.kind == "note" then
+		-- a window close: what the game said about the session and the events first, the call stack (much the
+		-- same every time) last, where a cut does the least harm
+		if B and B.CloseDetail then
+			for _, line in ipairs(B:CloseDetail(rec)) do text = text .. "\n" .. line end
+		end
+		if type(rec.trail) == "string" and rec.trail ~= "" then text = text .. "\nevents:\n" .. rec.trail end
+		if type(rec.stack) == "string" and rec.stack ~= "" then text = text .. "\n" .. rec.stack end
+	else
+		if type(rec.stack) == "string" and rec.stack ~= "" then text = text .. "\n" .. rec.stack end
+		if type(rec.taint) == "string" and rec.taint ~= "" then text = text .. "\n" .. rec.taint end
+		if type(rec.trail) == "string" and rec.trail ~= "" then text = text .. "\nevents:\n" .. rec.trail end
+	end
 	if #text > MAX_TEXT then text = text:sub(1, MAX_TEXT) .. "..." end
 	return text
 end
@@ -260,8 +271,9 @@ function Net:QueueReport(rec)
 	local relay = Relay()
 	if not relay then return false end
 	local now = Now()
-	-- the same block again (same function, same stack) is one report per session
-	local sig = tostring(rec.fn) .. "|" .. tostring(rec.stack)
+	-- the same block again (same function, same stack) is one report per session; a window close in another
+	-- kind of profession session (another profession, another spell in use) is not the same again
+	local sig = tostring(rec.fn) .. "|" .. tostring(rec.stack) .. "|" .. tostring(rec.session or "")
 	self.sentSigs = self.sentSigs or {}
 	if self.sentSigs[sig] then return false end
 	local today = 0

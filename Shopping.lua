@@ -111,33 +111,68 @@ function Shop:IsEmpty()
 	return next(List()) == nil
 end
 
--- Every reagent the list needs: { itemID, name, need, have, missing, vendor, cost, costInfo }, sorted with
--- the items still to buy first (AH before vendor), then by name. `cost` = what `missing` costs at the
--- scanned listings (nil without a price); vendor items are bought from a merchant, not searched.
+-- Every reagent the list needs: { itemID, name, need, have, missing, vendor, craft, crafts, cost, costInfo },
+-- sorted with the items still to buy first (AH, then vendor, then the ones you craft), then by name. `cost` =
+-- what `missing` costs at the scanned listings (nil without a price); vendor items are bought from a
+-- merchant, not searched.
+-- A reagent the profit is worked out with as crafted by you ("Craft reagents", and cheaper that way) is not
+-- bought: what you already have of it counts first, and the reagents of the crafts still to make go on the
+-- list in its place (Copper Ore for Copper Bar), several levels down when those are crafted too. Its row
+-- stays, marked "craft", with `missing` = how many are still to be made and `crafts` = how many crafts.
+local CRAFT_PASSES = 8 -- levels of crafted reagents followed (the calculator itself stops at fewer)
+
 function Shop:Items()
 	local byID, order = {}, {}
+	local function Need(itemID, qty, r)
+		local it = byID[itemID]
+		if not it then
+			it = { itemID = itemID, need = 0, vendor = false, crafts = 0 }
+			byID[itemID] = it
+			order[#order + 1] = it
+			it.have = Owned(itemID)
+			it.mail = Shop:InMail(itemID)
+		end
+		it.need = it.need + qty
+		if r.kind == "vendor" then it.vendor = true end
+		if r.kind == "craft" and r.craftRecipeID then it.craftRecipeID = r.craftRecipeID end
+		return it
+	end
 	for recipeID, e in pairs(List()) do
 		local eco = CP.Calc and CP.Calc:Get(recipeID)
 		for _, r in ipairs(eco and eco.reagents or {}) do
-			if r.itemID and not r.isCurrency then
-				local it = byID[r.itemID]
-				if not it then
-					it = { itemID = r.itemID, need = 0, vendor = false }
-					byID[r.itemID] = it
-					order[#order + 1] = it
+			if r.itemID and not r.isCurrency then Need(r.itemID, (r.qty or 1) * e.n, r) end
+		end
+	end
+	-- crafted reagents: the crafts still to make, and their reagents. A need that grows later (the same item
+	-- deeper down) adds only the crafts that are new.
+	for _ = 1, CRAFT_PASSES do
+		local changed = false
+		for i = 1, #order do
+			local it = order[i]
+			local sub = it.craftRecipeID and CP.Calc and CP.Calc:Get(it.craftRecipeID)
+			if sub and (sub.quantity or 0) > 0 then
+				local toMake = math.max(0, it.need - it.have - it.mail)
+				local crafts = math.ceil(toMake / sub.quantity - 1e-9)
+				if crafts > it.crafts then
+					local more = crafts - it.crafts
+					it.crafts = crafts
+					for _, r in ipairs(sub.reagents or {}) do
+						if r.itemID and not r.isCurrency then Need(r.itemID, (r.qty or 1) * more, r) end
+					end
+					changed = true
 				end
-				it.need = it.need + (r.qty or 1) * e.n
-				if r.kind == "vendor" then it.vendor = true end
 			end
 		end
+		if not changed then break end
 	end
 	local scanner = CP.Scanner
 	for _, it in ipairs(order) do
 		it.name = ItemName(it.itemID) or ("Item " .. it.itemID)
-		it.have = Owned(it.itemID)
-		it.mail = Shop:InMail(it.itemID)
 		it.missing = math.max(0, it.need - it.have - it.mail)
-		if it.missing > 0 and not it.vendor and scanner and scanner.GetBuyCost then
+		it.craft = it.crafts > 0
+		if it.craft then
+			-- made, not bought: its reagents carry the cost
+		elseif it.missing > 0 and not it.vendor and scanner and scanner.GetBuyCost then
 			it.cost, _, it.costInfo = scanner:GetBuyCost(it.itemID, it.missing)
 		elseif it.missing > 0 and it.vendor and CP.Vendor and CP.Vendor.GetPrice then
 			local unit = CP.Vendor:GetPrice(it.itemID)
@@ -145,7 +180,8 @@ function Shop:Items()
 		end
 	end
 	local function rank(it)
-		if it.missing == 0 then return 3 end
+		if it.missing == 0 then return 4 end
+		if it.craft then return 3 end
 		return it.vendor and 2 or 1
 	end
 	table.sort(order, function(a, b)
@@ -160,7 +196,7 @@ end
 function Shop:TotalCost(items)
 	local total, complete = 0, true
 	for _, it in ipairs(items or self:Items()) do
-		if it.missing > 0 then
+		if it.missing > 0 and not it.craft then
 			if it.cost then total = total + it.cost else complete = false end
 		end
 	end
@@ -227,11 +263,11 @@ function Shop:Search(itemID)
 	return true
 end
 
--- The AH items still to buy (vendor items and finished ones left out).
+-- The AH items still to buy (vendor items, ones you craft and finished ones left out).
 function Shop:ToBuy(items)
 	local todo = {}
 	for _, it in ipairs(items or self:Items()) do
-		if it.missing > 0 and not it.vendor then todo[#todo + 1] = it end
+		if it.missing > 0 and not it.vendor and not it.craft then todo[#todo + 1] = it end
 	end
 	return todo
 end
@@ -270,14 +306,10 @@ end
 -- Mailbox: purchases waiting to be collected
 ---------------------------------------------------------------------------
 
+-- Everything the list asks for, the reagents of crafted reagents included (ore bought for bars).
 local function NeededItems()
 	local set = {}
-	for recipeID in pairs(List()) do
-		local eco = CP.Calc and CP.Calc:Get(recipeID)
-		for _, r in ipairs(eco and eco.reagents or {}) do
-			if r.itemID then set[r.itemID] = true end
-		end
-	end
+	for _, it in ipairs(Shop:Items()) do set[it.itemID] = true end
 	return set
 end
 
@@ -406,7 +438,7 @@ local function CreateRow(area, i, x, w)
 	row.Have, row.Need, row.Cost = Cell(2), Cell(3), Cell(4)
 
 	row:SetScript("OnClick", function(self)
-		if self.item and not self.item.vendor then Shop:Search(self.item.itemID) end
+		if self.item and not self.item.vendor and not self.item.craft then Shop:Search(self.item.itemID) end
 	end)
 	row:SetScript("OnEnter", function(self)
 		local it = self.item
@@ -417,7 +449,10 @@ local function CreateRow(area, i, x, w)
 		GameTooltip:AddDoubleLine("Needed", tostring(it.need), 0.8, 0.8, 0.8, 1, 1, 1)
 		GameTooltip:AddDoubleLine("In your bags and bank", tostring(it.have), 0.8, 0.8, 0.8, 1, 1, 1)
 		if it.mail > 0 then GameTooltip:AddDoubleLine("In the mail", tostring(it.mail), 0.8, 0.8, 0.8, 1, 1, 1) end
-		if it.vendor then
+		if it.craft and it.missing > 0 then
+			GameTooltip:AddLine(string.format("Cheaper to craft: %d %s still to make (%d craft%s). Its reagents are on the list instead.",
+				it.missing, it.missing == 1 and "is" or "are", it.crafts, it.crafts == 1 and "" or "s"), 0.6, 0.6, 0.6, true)
+		elseif it.vendor then
 			GameTooltip:AddLine("Sold by a vendor: buy it there.", 0.6, 0.6, 0.6, true)
 		elseif it.missing > 0 then
 			GameTooltip:AddLine("Click to search the Auction House for this item.", 1, 0.82, 0, true)
@@ -576,6 +611,7 @@ local function CostText(it)
 		if it.mail > 0 and it.have < it.need then return Color(C.label, "in the mail") end
 		return Color(C.profit, "done")
 	end
+	if it.craft then return Color(C.label, string.format("craft %dx", it.crafts)) end
 	if it.vendor then return Color(C.muted, "vendor ") .. (it.cost and CP:FormatMoney(it.cost) or "") end
 	if it.cost then return CP:FormatMoney(it.cost) end
 	return Color(C.muted, "no price")

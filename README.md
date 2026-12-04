@@ -89,6 +89,7 @@ The older `/cp` still works for every command.
 /cf source <name>    auto | craftprofit | auctionator | tsm
 /cf tsm sale|cost|sold <string>   any TSM price string for sale price, reagent cost, sold per day
 /cf sort             toggle sort by profit
+/cf sort retry       sort again where CraftProfit stepped aside after the game closed the window on a click
 /cf profit           toggle listing only profitable crafts
 /cf tag <mode>       profit | margin | both
 /cf net <basis>      ah | vendor: which profit tags, sorting and the panel lead with

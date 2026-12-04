@@ -561,7 +561,7 @@ function CP:PackDB(db)
 	local keep = self.touchedItems
 	local out = { packed = PACK_VERSION, packedAt = now, version = db.version, settings = db.settings, realms = {}, learned = {},
 		shareImported = db.shareImported, shopping = db.shopping, shoppingMail = db.shoppingMail, blocked = db.blocked,
-		relay = db.relay, reports = db.reports, reportIds = db.reportIds }
+		relay = db.relay, reports = db.reports, reportIds = db.reportIds, closes = db.closes, listGuard = db.listGuard }
 	local v = {}
 	for id, price in pairs(db.vendor or {}) do v[#v + 1] = Enc(id) .. "." .. Enc(price) end
 	out.vendor = Chunks(v)
@@ -645,7 +645,7 @@ function CP:UnpackDB(p)
 	local base = p.packedAt or time()
 	local db = { version = p.version, settings = p.settings or {}, vendor = {}, learned = {}, recipeCache = {}, realms = {},
 		shareImported = p.shareImported, shopping = p.shopping, shoppingMail = p.shoppingMail, blocked = p.blocked,
-		relay = p.relay, reports = p.reports, reportIds = p.reportIds }
+		relay = p.relay, reports = p.reports, reportIds = p.reportIds, closes = p.closes, listGuard = p.listGuard }
 	Each(p.vendor, function(e)
 		local id, price = e:match("^(%w+)%.(%w+)$")
 		if id then db.vendor[Dec(id)] = Dec(price) end
@@ -841,6 +841,14 @@ local function AdoptCraftProfitDB(loaded, provisional, reason)
 	-- blocked-action records (Blocked.lua): the ones noted this session follow the saved ones
 	if provisional.blocked and provisional.blocked ~= loaded.blocked then
 		loaded.blocked = M.Append(loaded.blocked or {}, provisional.blocked, 20)
+	end
+	-- profession window closes (Blocked.lua), and the sessions the recipe list steps aside for (ProfitList.lua)
+	if provisional.closes and provisional.closes ~= loaded.closes then
+		loaded.closes = M.Append(loaded.closes or {}, provisional.closes, 10)
+	end
+	if provisional.listGuard and provisional.listGuard ~= loaded.listGuard then
+		loaded.listGuard = loaded.listGuard or {}
+		for key, guard in pairs(provisional.listGuard) do loaded.listGuard[key] = guard end
 	end
 	-- reports waiting to go to the author, and (on the author's characters) the ones received (Net.lua)
 	loaded.relay = loaded.relay or provisional.relay
@@ -1053,7 +1061,7 @@ local function PrintHelp()
 	CP:Print("  /cf depth [on | off] - read your reagents' and outputs' listings now (on/off: after every full scan)")
 	CP:Print("  /cf source auto | craftprofit | auctionator | tsm")
 	CP:Print("  /cf tsm sale | cost | sold <TSM price string> - any TSM price string (the options list every TSM source)")
-	CP:Print("  /cf sort - toggle sort recipes by profit")
+	CP:Print("  /cf sort - toggle sort recipes by profit (/cf sort retry: sort again where the game closed the window on a click)")
 	CP:Print("  /cf profit - toggle listing only profitable crafts")
 	CP:Print("  /cf tag profit | margin | both - what the recipe rows show")
 	CP:Print("  /cf net ah | vendor - show profit for selling on the AH or to a vendor")
@@ -1125,6 +1133,14 @@ local function HandleSlash(input)
 			end
 			CP:SetSetting(key, str)
 			CP:Print("TSM %s price: %s", which:lower(), str ~= "" and str or "own scans only")
+		end
+	elseif cmd == "sort" and rest:lower() == "retry" then
+		-- the sessions the recipe list stepped aside for after the game closed the window inside a request
+		local n = CP.UI.ProfitList and CP.UI.ProfitList:Retry() or 0
+		if n > 0 then
+			CP:Print("the sorted recipe list is tried again on this character. If the game closes the window on a click once more, CraftProfit steps aside there again.")
+		else
+			CP:Print("nothing to retry: the sorted recipe list is not held back for any profession of this character.")
 		end
 	elseif cmd == "sort" then
 		CP.UI:SetSortByProfit(not CP.settings.sortByProfit)
@@ -1205,7 +1221,7 @@ local function HandleSlash(input)
 		else
 			for _, r in ipairs(shop:Recipes()) do CP:Print("  %dx %s", r.n, r.name) end
 			for _, it in ipairs(shop:Items()) do
-				CP:Print("    %s  %d / %d%s", it.name, it.have + it.mail, it.need, it.missing == 0 and "  done" or (it.vendor and "  (vendor)" or ""))
+				CP:Print("    %s  %d / %d%s", it.name, it.have + it.mail, it.need, it.missing == 0 and "  done" or (it.craft and string.format("  (craft %dx)", it.crafts) or (it.vendor and "  (vendor)" or "")))
 			end
 		end
 	elseif cmd == "tooltip" then

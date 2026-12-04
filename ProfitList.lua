@@ -81,6 +81,269 @@ function List:External()
 end
 
 ---------------------------------------------------------------------------
+-- A session the game closes when it is asked for a recipe
+---------------------------------------------------------------------------
+-- Players reported the profession window closing when they click a recipe in our list (2026-12-03/04; no
+-- error, no block). Their records show the game ending the profession session from inside
+-- C_TradeSkillUI.OpenRecipe: TRADE_SKILL_CLOSE arrives during the call and the default UI hides the window.
+-- All three recorded cases were Leatherworking, each on the first click after the window opened. The same
+-- click works for other Leatherworkers and for every other profession in the reports, so it depends on
+-- something about the session that those records did not carry. One of the three opened the window with a
+-- specialisation spell (Tribal Leatherworking) and not with the profession's own; whether that is the cause
+-- is not known. Until it is:
+--   * every request notes what the game says about the session (Session, Detail), so the next report has it;
+--   * a session the game closed inside a request is remembered. For the same character, profession and
+--     spell in use our list then steps aside the way it does for a linked profession, and the default list
+--     handles the clicks: one close, not one for every click. /cf sort retry forgets it.
+local GUARD_EPOCH = 1 -- raised by a version that fixes the cause: what was remembered before no longer counts
+local MAX_SPELLS = 6  -- a profession has one to three spells in the book; never walk further than this
+
+-- What is read and remembered here must never cost a click: anything unexpected in it reads as "not known".
+local function Safe(fn, ...)
+	local ok, a, b, c = pcall(fn, ...)
+	if ok then return a, b, c end
+	CP:Debug("recipe list: session check failed: %s", tostring(a))
+	return nil
+end
+
+-- A yes/no the game gives, or nil when it cannot be asked. The answer is tested inside the protected call:
+-- a value this client will not let an addon look at fails there and counts as "cannot say".
+local function Truth(fn, ...) return fn(...) and true or false end
+local function Flag(fn, ...)
+	if type(fn) ~= "function" then return nil end
+	local ok, v = pcall(Truth, fn, ...)
+	if not ok then return nil end
+	return v
+end
+
+-- The open profession's spells as the spellbook lists them (the window's own tabs cast the first one), each
+-- with what the game says of it right now: "current" is what lights up an action button, "selected" what lit
+-- up the profession book. Read only; nil when the client cannot say.
+local function ProfessionSpells(baseID)
+	local book = C_SpellBook
+	if type(GetProfessions) ~= "function" or type(GetProfessionInfo) ~= "function" or not (book and book.GetSpellBookItemInfo) then return nil end
+	local bank = Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Player or 0
+	local out
+	local function Look(...)
+		for i = 1, select("#", ...) do
+			local index = select(i, ...)
+			if index and not out then
+				local _, _, _, _, numSpells, offset, line, _, specIndex, specOffset = GetProfessionInfo(index)
+				if line == baseID then
+					out = { specIndex = specIndex, specOffset = specOffset }
+					for n = 1, math.min(tonumber(numSpells) or 0, MAX_SPELLS) do
+						local slot = (tonumber(offset) or 0) + n
+						local item = book.GetSpellBookItemInfo(slot, bank)
+						if type(item) == "table" and item.spellID then
+							local sp = { id = item.spellID, name = item.name, passive = item.isPassive and true or false }
+							sp.current = Flag(C_Spell and C_Spell.IsCurrentSpell, sp.id)
+							sp.selected = Flag(IsSelectedSpellBookItem, slot, "player")
+							sp.ui = Flag(C_TradeSkillUI and C_TradeSkillUI.CanTradeSkillShowCraftingUI, sp.id)
+							if not sp.name and C_Spell and C_Spell.GetSpellName then sp.name = C_Spell.GetSpellName(sp.id) end
+							out[#out + 1] = sp
+						end
+					end
+				end
+			end
+		end
+	end
+	local ok, err = pcall(function() Look(GetProfessions()) end)
+	if not ok then CP:Debug("recipe list: profession spells not readable: %s", tostring(err)) end
+	return out
+end
+
+local function SpellsText(spells)
+	if not spells then return "not readable" end
+	local parts = {}
+	for _, sp in ipairs(spells) do
+		local flags = {}
+		if sp.current then flags[#flags + 1] = "current" end
+		if sp.selected then flags[#flags + 1] = "selected" end
+		if sp.passive then flags[#flags + 1] = "passive" end
+		if sp.ui == false then flags[#flags + 1] = "no crafting UI" end
+		parts[#parts + 1] = string.format("%s %s%s", tostring(sp.id), tostring(sp.name or "?"), #flags > 0 and (" [" .. table.concat(flags, ", ") .. "]") or "")
+	end
+	return string.format("%s (specialisation index %s, offset %s)", #parts > 0 and table.concat(parts, "; ") or "none in the spellbook",
+		tostring(spells.specIndex), tostring(spells.specOffset))
+end
+
+-- The open session: the profession, its spells and which of them the game has in use ("sig": their IDs).
+function List:Session()
+	local T = C_TradeSkillUI
+	if not (T and T.GetBaseProfessionInfo) then return nil end
+	local ok, base = pcall(T.GetBaseProfessionInfo)
+	if not (ok and type(base) == "table" and base.professionID and base.professionID ~= 0) then return nil end
+	local s = { base = base.professionID, name = base.professionName, spells = ProfessionSpells(base.professionID) }
+	local ids, names = {}, {}
+	for _, sp in ipairs(s.spells or {}) do
+		local inUse = sp.current
+		if inUse == nil then inUse = sp.selected end
+		if inUse then
+			ids[#ids + 1] = sp.id
+			names[#names + 1] = sp.name
+		end
+	end
+	table.sort(ids)
+	s.sig = table.concat(ids, "+")
+	if #names == 1 then s.spellName = names[1] end
+	return s
+end
+
+-- The session as one line for the record of a request (Blocked.lua): what a report needs to tell the
+-- sessions the game closes from the ones it does not.
+function List:Detail(session, recipeID, childBefore)
+	local T = C_TradeSkillUI or {}
+	local function Value(fn)
+		if type(fn) ~= "function" then return "?" end
+		local ok, v = pcall(fn)
+		return ok and tostring(v) or "?"
+	end
+	local parts = {}
+	parts[#parts + 1] = session and string.format("profession %s %s", tostring(session.base), tostring(session.name or "?")) or "profession not readable"
+	local child = Value(T.GetProfessionChildSkillLineID)
+	if childBefore ~= nil and tostring(childBefore) ~= child then
+		parts[#parts + 1] = string.format("child line %s -> %s", tostring(childBefore), child)
+	else
+		parts[#parts + 1] = "child line " .. child
+	end
+	if recipeID and T.GetTradeSkillLineForRecipe then
+		local ok, line, _, parent = pcall(T.GetTradeSkillLineForRecipe, recipeID)
+		if ok then parts[#parts + 1] = string.format("recipe on line %s of %s", tostring(line), tostring(parent)) end
+	end
+	parts[#parts + 1] = "ready " .. Value(T.IsTradeSkillReady)
+	parts[#parts + 1] = "spells: " .. SpellsText(session and session.spells)
+	return table.concat(parts, " | ")
+end
+
+local function GuardKey(session)
+	return string.format("%s|%s|%s", CP:GetCharKey(), tostring(session.base), session.sig or "")
+end
+
+-- The remembered close for the open session, when there is one. Also returns its key and the session.
+function List:Guarded(session)
+	local store = CP.db and CP.db.listGuard
+	if type(store) ~= "table" or next(store) == nil then return nil end
+	if not session then
+		-- most sessions have nothing remembered: the spells are only read for a profession that has
+		local T = C_TradeSkillUI
+		local ok, base = pcall(function() return T.GetBaseProfessionInfo() end)
+		local prefix = ok and type(base) == "table" and base.professionID and string.format("%s|%s|", CP:GetCharKey(), tostring(base.professionID))
+		local any = false
+		if prefix then
+			for key in pairs(store) do
+				if type(key) == "string" and key:sub(1, #prefix) == prefix then
+					any = true
+					break
+				end
+			end
+		end
+		if not any then return nil end
+		session = self:Session()
+	end
+	if not session then return nil end
+	local key = GuardKey(session)
+	local g = store[key]
+	if type(g) ~= "table" then return nil end
+	if g.epoch ~= GUARD_EPOCH then
+		store[key] = nil
+		return nil
+	end
+	return g, key, session
+end
+
+-- Said once per login for each session our list steps aside for: without it "Sort by profit" just seems broken.
+function List:GuardNotice(g, key, session)
+	self.guardSaid = self.guardSaid or {}
+	if self.guardSaid[key] then return end
+	self.guardSaid[key] = true
+	local when = type(g.t) == "number" and (date or (os and os.date))
+	CP:Print("%s is not sorted by profit on this character%s: the game closed the window when a recipe was clicked in CraftProfit's list%s. |cffffffff/cf sort retry|r tries the sorted list again.",
+		tostring(session.name or g.profession or "this profession"), g.spell and (" (the window's active spell: " .. tostring(g.spell) .. ")") or "",
+		when and (" on " .. when("%Y-%m-%d", g.t)) or "")
+end
+
+-- The game ended the session inside a request (see Ask): remember the session and tell the player.
+function List:ClosedInside(recipeID, session, what)
+	local rec = CP.Blocked and CP.Blocked.closing -- the record the hide just made (Blocked.lua)
+	local now = GetTime and GetTime() or 0
+	local reported = type(rec) == "table" and rec.cause == "request" and rec.queued and math.abs(now - (rec.at or -10)) < 1
+	local name = session and session.name or "profession"
+	if session and CP.db then
+		local key = GuardKey(session)
+		CP.db.listGuard = CP.db.listGuard or {}
+		CP.db.listGuard[key] = { t = time(), recipe = recipeID, what = what, version = CP.version, epoch = GUARD_EPOCH,
+			profession = session.name, spell = session.spellName }
+		self.guardSaid = self.guardSaid or {}
+		self.guardSaid[key] = true
+	end
+	CP:Print("the game closed the %s window when CraftProfit asked it to show the recipe you clicked. So that it cannot happen again, CraftProfit leaves that recipe list to the game on this character%s: not sorted by profit, clicks work as usual. %s |cffffffff/cf sort retry|r brings the sorted list back.",
+		tostring(name), session and session.spellName and (" (the window's active spell: " .. tostring(session.spellName) .. ")") or "",
+		reported and "A report goes to the author (|cffffffff/cf report|r turns that off)."
+			or "Please type |cffffffff/cf blocked|r and send what it shows to the author.")
+end
+
+-- The other half of the question. The same character and profession with another spell in use, and there the
+-- game does open the recipe: next to the close remembered for it, that says what the close depends on. It goes
+-- to the author once, and the player learns which way of opening the window keeps the sorted list.
+function List:Sibling(session)
+	local store = CP.db and CP.db.listGuard
+	if not (session and type(store) == "table") then return nil end
+	local prefix, own = string.format("%s|%s|", CP:GetCharKey(), tostring(session.base)), GuardKey(session)
+	for key, g in pairs(store) do
+		if type(key) == "string" and key ~= own and key:sub(1, #prefix) == prefix and type(g) == "table"
+			and g.epoch == GUARD_EPOCH and not g.worksWith then
+			return g
+		end
+	end
+	return nil
+end
+
+function List:Worked(w)
+	local g, session = w.guard, w.session
+	g.worksWith = session.sig ~= "" and session.sig or "no spell in use"
+	local name = tostring(session.name or g.profession or "this profession")
+	local queued = CP.Blocked and CP.Blocked.SendNote and CP.Blocked:SendNote(string.format(
+		"recipe %s opened where the game closed the window before (then: recipe %s, active spell %s)",
+		tostring(w.recipeID), tostring(g.recipe), tostring(g.spell or "not known")), w.detail)
+	local how = (session.spellName and g.spell) and string.format(" when the window's active spell is %s (the game closed it with %s)", session.spellName, g.spell)
+		or " in this session (the game closed the window in another one)"
+	CP:Print("the sorted recipe list works for %s%s.%s", name, how,
+		queued and " A note about that goes to the author: it helps find why the game closed the window." or "")
+end
+
+-- /cf sort retry: forget the closes remembered for this character, so its lists are sorted again.
+function List:Retry()
+	local store = CP.db and CP.db.listGuard
+	local prefix, n = CP:GetCharKey() .. "|", 0
+	if type(store) == "table" then
+		for key in pairs(store) do
+			if type(key) == "string" and key:sub(1, #prefix) == prefix then
+				store[key] = nil
+				n = n + 1
+			end
+		end
+		if next(store) == nil then CP.db.listGuard = nil end
+	end
+	self.guardSaid = nil
+	if self.frame then self:Refresh() end
+	return n
+end
+
+-- A request to the game, made from a click. `asking` is set for the length of the call, so a
+-- TRADE_SKILL_CLOSE that arrives meanwhile is known to come from inside it. Returns false when the game
+-- ended the session during the call (and did not open one again).
+function List:Ask(what, fn, ...)
+	self.asking, self.closedInside = what, nil
+	pcall(fn, ...)
+	self.asking = nil
+	local closed = self.closedInside
+	self.closedInside = nil
+	return not closed
+end
+CP:RegisterEvent("TRADE_SKILL_CLOSE", function() if List.asking then List.closedInside = true end end)
+CP:RegisterEvent("TRADE_SKILL_SHOW", function() if List.asking then List.closedInside = nil end end)
+
+---------------------------------------------------------------------------
 -- Model: Blizzard's tree -> our rows (read only)
 ---------------------------------------------------------------------------
 
@@ -383,7 +646,7 @@ end
 -- window was switching professions). Returns whether the request was made.
 -- A second result says whether a refusal is only for the moment (the window is rebuilding its list): such a
 -- request can be made again shortly.
-function List:Open(recipeID)
+function List:Open(recipeID, session, childBefore)
 	local T = C_TradeSkillUI
 	if not (recipeID and T and T.OpenRecipe) then return false, false end
 	if InOpenProfession(recipeID) == false then return false, false end
@@ -391,8 +654,23 @@ function List:Open(recipeID)
 	-- a recipe learned since Blizzard built its list is not in it yet; opening it makes Blizzard build it again
 	if not InBlizzardList(recipeID) and not (self.learned and self.learned[recipeID]) then return false, true end
 	CP:Debug("recipe list: asking the game for recipe %s at %.2f", tostring(recipeID), GetTime and GetTime() or 0)
-	if CP.Blocked then CP.Blocked:Request("open recipe " .. tostring(recipeID)) end
-	pcall(T.OpenRecipe, recipeID)
+	session = session or Safe(self.Session, self) -- read before the call: a closed session has nothing left to read
+	local detail = Safe(self.Detail, self, session, recipeID, childBefore)
+	if CP.Blocked then CP.Blocked:Request("open recipe " .. tostring(recipeID), detail) end
+	-- the game closed another kind of session of this profession: when it answers in this one, that is noted
+	-- (Worked). Set before the call, the answer can come from inside it.
+	local sibling = Safe(self.Sibling, self, session)
+	self.worked = sibling and { recipeID = recipeID, guard = sibling, session = session, detail = detail } or nil
+	if not self:Ask("open recipe", T.OpenRecipe, recipeID) then
+		self.worked = nil
+		Safe(self.ClosedInside, self, recipeID, session, "open recipe")
+		return false, false
+	end
+	local w = self.worked
+	if w and w.answered then
+		self.worked = nil
+		Safe(self.Worked, self, w)
+	end
 	return true
 end
 
@@ -405,8 +683,24 @@ end
 -- is rebuilding does nothing; the next click works.
 function List:Select(recipeID)
 	if not recipeID or self:External() then return false end
-	self:Prime(recipeID)
-	local ok = self:Open(recipeID)
+	local session = Safe(self.Session, self)
+	if session and Safe(self.Guarded, self, session) then
+		-- the game closed this kind of session inside a request before: not asked again, the default list takes over
+		self:Refresh()
+		return false
+	end
+	local T = C_TradeSkillUI
+	local childBefore
+	if T and T.GetProfessionChildSkillLineID then
+		local okc, child = pcall(T.GetProfessionChildSkillLineID)
+		if okc then childBefore = child end
+	end
+	local _, closed = self:Prime(recipeID, session)
+	if closed then
+		Safe(self.ClosedInside, self, recipeID, session, "choose child line")
+		return false
+	end
+	local ok = self:Open(recipeID, session, childBefore)
 	if not ok then return false end
 	self.pending = recipeID -- highlighted at once; the form's own selection takes over when it arrives
 	self.pendingAt = GetTime and GetTime() or 0
@@ -424,7 +718,7 @@ end
 -- skips that wait. Returns false while it cannot be done yet.
 List.childLine = {} -- base profession -> child line, as the game's answers gave it (this session)
 
-function List:Prime(recipeID)
+function List:Prime(recipeID, session)
 	local T = C_TradeSkillUI
 	if not (T and T.SetProfessionChildSkillLineID and T.GetProfessionChildSkillLineID and T.GetBaseProfessionInfo) then return true end
 	if T.IsDataSourceChanging and T.IsDataSourceChanging() then return false end
@@ -452,8 +746,9 @@ function List:Prime(recipeID)
 		return true
 	end
 	CP:Debug("recipe list: choosing child line %s of profession %s", tostring(line), tostring(baseID))
-	if CP.Blocked then CP.Blocked:Request("choose child line " .. tostring(line)) end
-	pcall(T.SetProfessionChildSkillLineID, line)
+	if CP.Blocked then CP.Blocked:Request("choose child line " .. tostring(line), Safe(self.Detail, self, session, recipeID)) end
+	-- a second result: the game ended the session inside this call (not seen so far; OpenRecipe is where it does)
+	if not self:Ask("choose child line", T.SetProfessionChildSkillLineID, line) then return false, true end
 	return true
 end
 
@@ -986,7 +1281,11 @@ function List:Refresh(dataProvider)
 
 	-- off, or Blizzard has nothing to list (its own "no results" text shows): Blizzard's list as it is
 	local empty = not dataProvider or (type(dataProvider.IsEmpty) == "function" and dataProvider:IsEmpty())
-	if not self:Active() or empty or self:External() then
+	-- a session the game closed inside one of our requests before: the default list, like for a linked profession
+	local guard, guardKey, guardSession
+	if self:Active() and not empty then guard, guardKey, guardSession = Safe(self.Guarded, self) end
+	if guard then Safe(self.GuardNotice, self, guard, guardKey, guardSession) end
+	if not self:Active() or empty or self:External() or guard then
 		self.rows = {}
 		if self.frame then self.frame:Hide() end
 		if self.covered then self:Cover(false) end
@@ -1117,7 +1416,7 @@ function List:FavoriteChanged(isFavorite, recipeID)
 	if self.frame and self.frame:IsShown() then self:Refresh() end
 end
 CP:RegisterEvent("TRADE_SKILL_FAVORITES_CHANGED", function(_, isFavorite, recipeID) List:FavoriteChanged(isFavorite, recipeID) end)
-CP:RegisterEvent("TRADE_SKILL_CLOSE", function() List.learned, List.favorite, List.favInfo = nil, nil, nil end)
+CP:RegisterEvent("TRADE_SKILL_CLOSE", function() List.learned, List.favorite, List.favInfo, List.worked = nil, nil, nil, nil end)
 CP:RegisterEvent("BAG_UPDATE_DELAYED", function()
 	if not (List.frame and List.frame:IsShown()) then return end
 	if List.native then List:Refresh() else List:Draw() end
@@ -1148,6 +1447,17 @@ local function DebugState(what, ...)
 end
 CP:RegisterEvent("OPEN_RECIPE_RESPONSE", function(_, recipeID, professionLine, childLine)
 	if professionLine and childLine and childLine ~= 0 then List.childLine[professionLine] = childLine end
+	-- the answer to a click in a profession the game closed before (Worked): inside the call it waits for
+	-- the call to end, the session can still close in it
+	local w = List.worked
+	if w and w.recipeID == recipeID then
+		if List.asking then
+			w.answered = true
+		else
+			List.worked = nil
+			Safe(List.Worked, List, w)
+		end
+	end
 	DebugState("OPEN_RECIPE_RESPONSE", recipeID, professionLine, childLine)
 end)
 CP:RegisterEvent("TRADE_SKILL_LIST_UPDATE", function() DebugState("TRADE_SKILL_LIST_UPDATE") end)

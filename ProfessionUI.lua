@@ -1143,8 +1143,17 @@ function UI:UpdateDetail(form, recipeInfo)
 	local shortText = ageText
 	local source = CP.Sources:Resolve()
 	if source and source.key ~= "craftprofit" then
-		shortText = eco.age and CP:FormatAge(eco.age) or "no data"
-		ageText = source.name .. " \194\183 " .. shortText
+		-- TSM does not say how old its prices are: a price with no age is just the source's name, and "no data"
+		-- is kept for a recipe whose product has no sale price (a player read "no data" next to a TSM price)
+		if eco.age then
+			shortText = CP:FormatAge(eco.age)
+			ageText = source.name .. " \194\183 " .. shortText
+		elseif eco.saleUnit then
+			shortText, ageText = source.name, source.name
+		else
+			shortText = "no data"
+			ageText = source.name .. " \194\183 " .. shortText
+		end
 	end
 	p.cpAgeFull, p.cpAgeShort = ageText, shortText
 
