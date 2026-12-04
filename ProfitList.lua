@@ -101,17 +101,45 @@ end
 -- which shuts the window that is open. The game does not say so anywhere an addon can read. The first half
 -- was tested on the author's client on 2026-12-04 (build 71139), with CraftProfit's list out of the way:
 -- OpenRecipe from a /run line, for the recipe on show, closed an Engineering window opened with "Goblin
--- Engineer" and left one opened with "Engineering" (first in the book) open. Hence:
---   * Aside: a session opened with another of the profession's spells, or one whose spells changed since it
---     opened, is left to the default list. Nothing is asked for there, so nothing can close. Both are read
---     from the spellbook and from the player's own cast, both end when the window is opened again.
---   * Guarded: a session the game closes inside a request all the same is remembered for the character, the
---     profession and the spell it was opened with, and left to the default list from then on: one close,
---     not one for every click. /cf sort retry forgets it.
+-- Engineer" and left one opened with "Engineering" (first in the book) open.
+-- 0.6.2 left such sessions to the default list and told the player which spell to open the window with. The
+-- author would not have it ("We want it to work whether you open tribal or normal leatherworking. Not showing
+-- you some message that you did wrong"). What his client showed the same evening (2026-12-04, build 71139):
+--   * the game's answer to a request in such a session is a toggle: casting the first spell by hand with a
+--     "Goblin Engineer" window open closes that window just as OpenRecipe does;
+--   * OpenRecipe twice in one /run line or one macro: the window closed, the second request opened the
+--     profession again, and clicks in our list after that worked ("it reopened and click works, doesnt
+--     close"). The session the game opens for itself is one it answers in;
+--   * the same two requests from a click in our list: the game answered both (OPEN_RECIPE_RESPONSE twice) but
+--     refused to open the profession inside the second ("Interface action failed because of an AddOn"). Code
+--     of an addon may not make the game cast the spell, whatever it is asked through;
+--   * a macro that casts "Engineering" twice by name also closes and reopens the window, but a click in our
+--     list then closed it once more. Not explained: a cast by name need not be the spell the book lists first.
+-- The window can open its profession by itself, though, and that is the game's own code. Read from the
+-- client's UI source:
+--   * shown while no profession is open, the window's OnShow casts the first spell of the profession it had
+--     last (Camelot's RecastSelectedProfession, through the profession's tab: the cast the tabs make, and
+--     sessions opened by them are the ones that work);
+--   * ShowUIPanel hands the showing to the game's own code also when an addon calls it ("Dispatch to secure
+--     code": an attribute set on a frame of the game's, the way RegisterStateDriver and SecureHandlerExecute
+--     let addon code start the game's). Outside combat only;
+--   * the game's answer to the request that closed the window is not lost: the default UI keeps an answer
+--     that arrives while no profession is open, and acts on it at the next list update.
+-- Hence:
+--   * Reopen: when the game ends the session inside a click's request, the same click shows the window again.
+--     The window opens the profession with its first spell, the answer the default UI kept selects the recipe
+--     that was clicked, and the session answers from then on. Nothing is said and nothing is remembered. How
+--     the session was opened is not looked at before asking, except in combat: there an addon may not show a
+--     window, so a click the game is known to answer by closing is not made (WillClose).
+--   * Guarded: when the window is not back within REOPEN_SECONDS, the close is remembered for the character,
+--     the profession and the spell the window was opened with, reported, and such sessions are left to the
+--     default list from then on: one close, not one for every click. /cf sort retry forgets it.
 -- 0.6.0 and 0.6.1 remembered a close for "the profession's spells the game flags as current". The game flags
 -- all of them the whole time, so one close switched our list off for every later session of that
 -- profession on that character, also after a single rank-up. Those entries no longer count (GUARD_EPOCH).
-local GUARD_EPOCH = 2 -- raised when what is remembered changes its meaning: older entries are dropped
+-- What 0.6.2 remembered was a close after which nothing was tried: those no longer count either.
+local GUARD_EPOCH = 3 -- raised when what is remembered changes its meaning: older entries are dropped
+local REOPEN_SECONDS = 2 -- how long the window may take to open its profession again after it was shown
 local MAX_SPELLS = 6  -- a profession has one to three spells in the book; never walk further than this
 
 -- What is read and remembered here must never cost a click: anything unexpected in it reads as "not known".
@@ -302,18 +330,13 @@ function List:Guarded(session)
 	return g, key, session
 end
 
--- Whether the open session is left to the default list, and why:
---   "changed"  the profession's spells are not the ones it had when the session opened
---   "opener"   the session was opened with another spell than the first the spellbook lists for the profession
---   "guard"    the game closed a session like this one inside a request before (remembered)
--- The first two are what the recorded closes have in common (see the top of this section): nothing is asked
--- of the game there, so the window cannot close. Returns the reason and the session, for "guard" also the
--- remembered close and its key.
+-- Whether the open session is left to the default list, and why. There is one reason:
+--   "guard"    the game closed a session like this one inside a request and the window did not come back
+--              (remembered)
+-- Returns the reason, the session, the remembered close and its key.
 function List:Aside(session)
 	session = session or self:Session()
 	if not session then return nil end
-	if session.changed then return "changed", session end
-	if session.opener and session.first and session.opener.id ~= session.first.id then return "opener", session end
 	local g, key = self:Guarded(session)
 	if g then return "guard", session, g, key end
 	return nil
@@ -323,7 +346,7 @@ end
 -- own first sight of it: "it's like the default UI opened but not our UI"). So the player is told twice:
 --   * on screen, in the game's message area: one short line with what to do, each time such a window opens
 --     and each time a list option is changed in it (List.asideShown is emptied for that);
---   * in chat, the whole reason: once per login for each kind of session ("changed": once per window).
+--   * in chat, the whole reason: once per login for each kind of session.
 -- "CraftProfit's recipe list" is everything this file draws: sorted by profit, profitable only, one list,
 -- unlearned recipes. None of it shows in such a window, so "not sorted" would be only a part of it.
 local function OnScreen(text)
@@ -334,51 +357,31 @@ end
 
 function List:AsideNotice(why, session, g, key)
 	local said = key
-	if why == "changed" then
-		said = string.format("changed|%s|%s", tostring(session.base), tostring(self.openCount or 0))
-	elseif why == "opener" then
-		said = "opener|" .. GuardKey(session)
-	end
 	if not said then return end
-	-- nothing is said about a session before its opening was seen: what is known then is the last session's,
-	-- and the line would name the wrong spell. The list is drawn again once the session is there.
+	-- nothing is said about a session before its opening was seen: what is known then is the last session's.
+	-- The list is drawn again once the session is there.
 	if not session.seen then return end
 	local name = tostring(session.name or (g and g.profession) or "this profession")
-	local opener = session.opener and tostring(session.opener.name or session.opener.id) or nil
-	local first = session.first and tostring(session.first.name or session.first.id) or nil
 
 	local shown = said .. "|" .. tostring(self.openCount or 0)
 	if self.asideShown ~= shown then
 		self.asideShown = shown
-		if why == "changed" then
-			OnScreen("For CraftProfit's recipe list, close this window and open it again.")
-		elseif why == "opener" then
-			OnScreen(string.format("For CraftProfit's recipe list, open this window with %s instead of %s.", tostring(first), tostring(opener)))
-		else
-			OnScreen("CraftProfit's recipe list is off here: the game closed this window on a click. /cf sort retry tries it again.")
-		end
+		OnScreen("CraftProfit's recipe list is off here: the game closed this window on a click. /cf sort retry tries it again.")
 	end
 
 	self.guardSaid = self.guardSaid or {}
 	if self.guardSaid[said] then return end
 	self.guardSaid[said] = true
-	if why == "changed" then
-		CP:Print("%s: this window shows the game's own recipe list until it is closed and opened again. The profession's spells changed while it was open (a new rank or specialisation), and the game closes such a window when a recipe is clicked in CraftProfit's list.", name)
-	elseif why == "opener" then
-		CP:Print("%s: this window shows the game's own recipe list because it was opened with the spell %s. The game closes a window opened that way when a recipe is clicked in CraftProfit's list. Opened with %s (the first of the profession's spells in the spellbook), it shows CraftProfit's list.",
-			name, tostring(opener), tostring(first))
-	else
-		local when = type(g.t) == "number" and (date or (os and os.date))
-		CP:Print("%s: the game's own recipe list is shown on this character%s, because the game closed the window when a recipe was clicked in CraftProfit's list%s. |cffffffff/cf sort retry|r turns CraftProfit's list on again.",
-			name, g.spell and (" when the window is opened with the spell " .. tostring(g.spell)) or "", when and (" on " .. when("%Y-%m-%d", g.t)) or "")
-	end
+	local when = type(g.t) == "number" and (date or (os and os.date))
+	CP:Print("%s: the game's own recipe list is shown on this character%s, because the game closed the window when a recipe was clicked in CraftProfit's list%s. |cffffffff/cf sort retry|r turns CraftProfit's list on again.",
+		name, g.spell and (" when the window is opened with the spell " .. tostring(g.spell)) or "", when and (" on " .. when("%Y-%m-%d", g.t)) or "")
 end
 
--- The game ended the session inside a request (see Ask): remember the session and tell the player.
-function List:ClosedInside(recipeID, session, what)
-	local rec = CP.Blocked and CP.Blocked.closing -- the record the hide just made (Blocked.lua)
-	local now = GetTime and GetTime() or 0
-	local reported = type(rec) == "table" and rec.cause == "request" and rec.queued and math.abs(now - (rec.at or -10)) < 1
+-- The game ended the session inside a request (see Ask) and the window did not come back (see Reopen):
+-- remember the session, report the close and tell the player. rec: the record the hide made (Blocked.lua).
+function List:ClosedInside(recipeID, session, what, rec)
+	rec = rec or (CP.Blocked and CP.Blocked.closing)
+	local reported = CP.Blocked and CP.Blocked.ReportClose and CP.Blocked:ReportClose(rec) or false
 	local name = session and session.name or "profession"
 	local opener = session and session.opener and (session.opener.name or tostring(session.opener.id)) or nil
 	if session and CP.db then
@@ -389,7 +392,7 @@ function List:ClosedInside(recipeID, session, what)
 		self.guardSaid = self.guardSaid or {}
 		self.guardSaid[key] = true
 	end
-	CP:Print("the game closed the %s window when CraftProfit asked it to show the recipe you clicked. So that it cannot happen again, CraftProfit leaves the recipe list to the game on this character%s: the game's own list, where clicks work as usual. %s |cffffffff/cf sort retry|r brings CraftProfit's list back.",
+	CP:Print("the game closed the %s window when CraftProfit asked it to show the recipe you clicked, and it did not open again. So that it cannot happen again, CraftProfit leaves the recipe list to the game on this character%s: the game's own list, where clicks work as usual. %s |cffffffff/cf sort retry|r brings CraftProfit's list back.",
 		tostring(name), opener and (" when the window is opened with the spell " .. opener) or "",
 		reported and "A report goes to the author (|cffffffff/cf report|r turns that off)."
 			or "Please type |cffffffff/cf blocked|r and send what it shows to the author.")
@@ -451,6 +454,7 @@ end
 CP:RegisterEvent("TRADE_SKILL_SHOW", function()
 	List.opened = Safe(SpellBook)
 	List.openCount = (List.openCount or 0) + 1
+	List.reopen = nil -- the window is back after a close inside a click (Reopen)
 end)
 CP:RegisterEvent("TRADE_SKILL_CLOSE", function() List.opened = nil end)
 -- The cast that opened the session can arrive just after the list was first drawn (Blocked.lua): a list of
@@ -470,6 +474,84 @@ function List:Ask(what, fn, ...)
 end
 CP:RegisterEvent("TRADE_SKILL_CLOSE", function() if List.asking then List.closedInside = true end end)
 CP:RegisterEvent("TRADE_SKILL_SHOW", function() if List.asking then List.closedInside = nil end end)
+
+local function InCombat() return type(InCombatLockdown) == "function" and InCombatLockdown() and true or false end
+
+-- A session the game is known to answer a request in by closing the window (the top of this section): opened
+-- with another spell than the first the book lists for the profession, or the book has other spells for it
+-- than when the session opened. Only asked in combat, where the window cannot be shown again (Select).
+function List:WillClose(session)
+	if not session then return false end
+	if session.changed then return true end
+	return session.opener ~= nil and session.first ~= nil and session.opener.id ~= session.first.id
+end
+
+-- Why the window cannot be asked to bring its profession back, nil when it can:
+--   "combat"   an addon may not show a window in combat
+--   "window"   the window is not there, is still on screen (showing it would do nothing), or the profession it
+--              would open is not the one that was open (the default UI remembers that one as the selected
+--              tab's, and only when the profession has a tab: read here, never written)
+local function CannotReopen(frame, session)
+	if type(ShowUIPanel) ~= "function" or type(frame) ~= "table" or type(frame.IsShown) ~= "function" then return "window" end
+	if InCombat() then return "combat" end
+	if frame:IsShown() then return "window" end
+	local line = frame.selectedSkillLine
+	if not line or (session and session.base and line ~= session.base) then return "window" end
+	return nil
+end
+
+-- The session is back inside the click that closed it. The default UI selects the recipe from the game's
+-- answer to that click's request, which it kept while no profession was open. Should it not hold that answer
+-- (and the form does not show the recipe either), the recipe is asked for once more: the session that is open
+-- now is one the window opened itself. Returns false when the game closed that one too.
+function List:Reselect(recipeID, session, rec, detail)
+	local T = C_TradeSkillUI
+	local frame = ProfessionsFrame
+	local kept = type(frame) == "table" and frame.openRecipeResponse or nil
+	if (type(kept) == "table" and kept.recipeID == recipeID) or self:SelectedRecipe() == recipeID then return true end
+	CP:Debug("recipe list: the window is back without the game's answer for recipe %s, asking again", tostring(recipeID))
+	if CP.Blocked then CP.Blocked:Request("open recipe " .. tostring(recipeID) .. " in the window that is back", detail) end
+	if self:Ask("open recipe", T.OpenRecipe, recipeID) then return true end
+	-- remembered for the session as the player opened it: that is the kind that cannot be made to work
+	Safe(self.ClosedInside, self, recipeID, session, "open recipe", rec)
+	return false
+end
+
+-- The game ended the session inside the click's request. The same click shows the window again: with no
+-- profession open, the window's own code casts the first spell of the profession it had, and the session that
+-- opens is one the game answers in (the top of this section). ShowUIPanel is the one thing asked for; the
+-- cast, the opening and the selecting of the recipe are the default UI's. Nothing is said.
+-- Returns whether the click still counts as a selection. When the window cannot be shown, or is not back with
+-- its profession after REOPEN_SECONDS, the close is remembered and reported (ClosedInside); in combat it is
+-- only said. The timer asks nothing of the game: it puts away a window that came back empty.
+function List:Reopen(recipeID, session, rec, detail)
+	local frame = ProfessionsFrame
+	local why = CannotReopen(frame, session)
+	if why == "combat" then
+		OnScreen("CraftProfit: the game closed this window on that click, and in combat an addon may not open it again.")
+		return false
+	elseif why then
+		CP:Debug("recipe list: the game closed the window on recipe %s and it cannot be shown again", tostring(recipeID))
+		Safe(self.ClosedInside, self, recipeID, session, "open recipe", rec)
+		return false
+	end
+	local try = { recipeID = recipeID }
+	self.reopen = try
+	CP:Debug("recipe list: the game closed the window on recipe %s, showing it again", tostring(recipeID))
+	if CP.Blocked then CP.Blocked:Request("show the window again for recipe " .. tostring(recipeID), detail) end
+	pcall(ShowUIPanel, frame)
+	if self.reopen ~= try then return self:Reselect(recipeID, session, rec, detail) end -- back inside the call
+	local function Check()
+		if self.reopen ~= try then return end -- back meanwhile: the default UI selects the recipe
+		self.reopen = nil
+		-- on screen with no profession in it: put away again, as the game's close left it
+		local empty = Safe(function() return frame:IsShown() and not (frame.BookPage and frame.BookPage:IsShown()) and not self:Session() end)
+		if empty and not InCombat() and type(HideUIPanel) == "function" then pcall(HideUIPanel, frame) end
+		Safe(self.ClosedInside, self, recipeID, session, "open recipe", rec)
+	end
+	if C_Timer and C_Timer.After then C_Timer.After(REOPEN_SECONDS, Check) else Check() end
+	return true
+end
 
 ---------------------------------------------------------------------------
 -- Model: Blizzard's tree -> our rows (read only)
@@ -679,16 +761,30 @@ function List:Unlearned()
 	if not (T and T.GetAllRecipeIDs and T.GetRecipeInfo and T.GetBaseProfessionInfo) then return {} end
 	local ok, base = pcall(T.GetBaseProfessionInfo)
 	local key = ok and type(base) == "table" and base.professionID or nil
-	if not key then return {} end
+	if not key or key == 0 then return {} end
 	local c = self.unlearnedCache
 	if c and c.key == key then return c.list end
+	-- While the window goes from one profession to another the game already names the new one and still lists
+	-- the old one's recipes: read then, Tailoring's unlearned recipes were kept as Engineering's and the other
+	-- way round. So nothing is read while the list is being rebuilt, every recipe is asked which profession it
+	-- belongs to, and a reading that held another profession's recipes is not kept.
+	if T.IsDataSourceChanging and T.IsDataSourceChanging() then return {} end
 	local ok2, ids = pcall(T.GetAllRecipeIDs)
 	if not ok2 or type(ids) ~= "table" then return {} end
+	local function Foreign(id)
+		if not T.GetTradeSkillLineForRecipe then return false end
+		local okl, line, _, parent = pcall(T.GetTradeSkillLineForRecipe, id)
+		if not (okl and line) then return false end -- the game cannot say: as before
+		return line ~= key and parent ~= key
+	end
 	local learnedNames, learnedSigs, pending = {}, {}, {}
 	local noCache = CP.Calc and CP.Calc.noCache
+	local foreign = false
 	for _, id in ipairs(ids) do
 		local ok3, info = pcall(T.GetRecipeInfo, id)
-		if ok3 and type(info) == "table" and type(info.name) == "string" then
+		if Foreign(id) then
+			foreign = true
+		elseif ok3 and type(info) == "table" and type(info.name) == "string" then
 			if info.learned then
 				learnedNames[info.name:lower()] = true
 				local sig = CraftSignature(id)
@@ -714,8 +810,12 @@ function List:Unlearned()
 			end
 		end
 	end
-	self.unlearnedCache = { key = key, list = list }
 	self.unlearnedSet = set
+	if foreign then
+		self.unlearnedCache = nil -- read again at the next draw
+		return list
+	end
+	self.unlearnedCache = { key = key, list = list }
 	return list
 end
 
@@ -1036,9 +1136,11 @@ function List:Open(recipeID, session, childBefore)
 	local sibling = Safe(self.Sibling, self, session)
 	self.worked = sibling and { recipeID = recipeID, guard = sibling, session = session, detail = detail } or nil
 	if not self:Ask("open recipe", T.OpenRecipe, recipeID) then
+		-- the game ended the session inside the request: the same click shows the window again, and the window
+		-- opens the profession and selects this recipe by itself (Reopen)
 		self.worked = nil
-		Safe(self.ClosedInside, self, recipeID, session, "open recipe")
-		return false, false
+		local rec = CP.Blocked and CP.Blocked.closing -- the record the hide just made
+		return self:Reopen(recipeID, session, rec, detail) and true or false, false
 	end
 	local w = self.worked
 	if w and w.answered then
@@ -1064,8 +1166,13 @@ function List:Select(recipeID)
 	self:HideUnlearned()
 	local session = Safe(self.Session, self)
 	if session and Safe(self.Aside, self, session) then
-		-- a session the game closes when it is asked (Aside): not asked, the default list takes over
+		-- a session whose window did not come back after a close (Aside): not asked, the default list takes over
 		self:Refresh()
+		return false
+	end
+	if InCombat() and Safe(self.WillClose, self, session) then
+		-- the game would close the window on this request, and in combat it cannot be shown again (Reopen)
+		OnScreen("CraftProfit: recipes can be picked in this window again once you are out of combat.")
 		return false
 	end
 	local T = C_TradeSkillUI

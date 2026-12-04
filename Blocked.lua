@@ -345,9 +345,17 @@ function Blocked:Closed()
 	table.insert(db.closes, rec)
 	while #db.closes > self.closeMax do table.remove(db.closes, 1) end
 	self.closing = rec
-	-- the game ended the session inside a request of ours: to the author. The recipe list tells the player and
-	-- stops asking in such a session (ProfitList.lua, ClosedInside), so nothing is said here.
-	if rec.cause == "request" then rec.queued = CP.Net and CP.Net:QueueReport(rec) and true or false end
+	-- the game ended the session inside a request of ours: the recipe list shows the window again and the window
+	-- opens its profession itself (ProfitList.lua, Reopen). Only a close after which the profession is not back
+	-- goes to the author (ReportClose).
+end
+
+-- A close inside a request of ours after which the window did not come back: to the author, once. Returns
+-- whether it was queued.
+function Blocked:ReportClose(rec)
+	if type(rec) ~= "table" or rec.cause ~= "request" then return false end
+	if rec.queued == nil then rec.queued = CP.Net and CP.Net:QueueReport(rec) and true or false end
+	return rec.queued
 end
 
 -- A fact for the author that is neither a block nor a close (the recipe list: a session that works where

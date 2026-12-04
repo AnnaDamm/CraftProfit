@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.3
+
+- CraftProfit's recipe list now works however the profession window was opened: with the profession's own
+  spell, with a specialisation's ("Goblin Engineer", "Tribal Leatherworking", "Armorsmith"), or after a new
+  rank was learned with the window open. 0.6.2 showed the game's own list in such a window and a line on
+  screen that named another spell to open it with. Both are gone. The first click on a recipe in such a window
+  makes the window close and open again at once, on the recipe you clicked; every click after that is as usual.
+- In combat the game lets no addon open a window, so there the first click in such a window waits: a line on
+  screen says recipes can be picked in it again once you are out of combat.
+- Fixed: Show unlearned recipes could list another profession's unlearned recipes (Tailoring's in the Engineering
+  window and the other way round) after the window went from one profession to the other.
+- Only if the window should ever stay closed after a click does CraftProfit leave that kind of window to the
+  game's own list, as before (/cf sort retry tries it again).
+
 ## 0.6.2
 
 - Fixed: the profession window closing when a recipe is clicked in CraftProfit's recipe list (Sort by profit,
