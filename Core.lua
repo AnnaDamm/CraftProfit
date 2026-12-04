@@ -1076,7 +1076,7 @@ local function PrintHelp()
 	CP:Print("  /cf depth [on | off] - read your reagents' and outputs' listings now (on/off: after every full scan)")
 	CP:Print("  /cf source auto | craftprofit | auctionator | tsm")
 	CP:Print("  /cf tsm sale | cost | sold <TSM price string> - any TSM price string (the options list every TSM source)")
-	CP:Print("  /cf sort - toggle sort recipes by profit (/cf sort retry: sort again where the game closed the window on a click)")
+	CP:Print("  /cf sort - toggle sort recipes by profit (/cf sort retry: CraftProfit's recipe list again where the game closed the window on a click)")
 	CP:Print("  /cf profit - toggle listing only profitable crafts")
 	CP:Print("  /cf tag profit | margin | both - what the recipe rows show")
 	CP:Print("  /cf net ah | vendor - show profit for selling on the AH or to a vendor")
@@ -1152,11 +1152,14 @@ local function HandleSlash(input)
 		end
 	elseif cmd == "sort" and rest:lower() == "retry" then
 		-- the sessions the recipe list stepped aside for after the game closed the window inside a request
-		local n = CP.UI.ProfitList and CP.UI.ProfitList:Retry() or 0
+		local n, aside = 0, nil
+		if CP.UI.ProfitList then n, aside = CP.UI.ProfitList:Retry() end
 		if n > 0 then
-			CP:Print("the sorted recipe list is tried again on this character. If the game closes the window on a click once more, CraftProfit steps aside there again.")
+			CP:Print("CraftProfit's recipe list is tried again on this character. If the game closes the window on a click once more, CraftProfit steps aside there again.")
+		elseif aside then
+			-- nothing was remembered: the open window is one the list never asks the game in, and it just said why
 		else
-			CP:Print("nothing to retry: the sorted recipe list is not held back for any profession of this character.")
+			CP:Print("nothing to retry: CraftProfit's recipe list is not held back for any profession of this character.")
 		end
 	elseif cmd == "sort" then
 		CP.UI:SetSortByProfit(not CP.settings.sortByProfit)

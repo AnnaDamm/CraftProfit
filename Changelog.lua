@@ -5,6 +5,26 @@ local _, CP = ...
 CP.CHANGELOG = [[
 # Changelog
 
+## 0.6.2
+
+- Fixed: the profession window closing when a recipe is clicked in CraftProfit's recipe list (Sort by profit,
+  Profitable only, One list, Show unlearned recipes). The reports have two kinds of window in common. In both
+  CraftProfit now leaves the recipe list to the game instead of asking it for the clicked recipe: the game's
+  own list is shown there, and clicks work as usual. One: a window opened with another spell than the first one
+  the spellbook lists for the profession ("Goblin Engineer" where the book lists "Engineering" first,
+  "Blacksmithing" where it lists "Armorsmith" first). Opened with the first spell, or with the profession's tab
+  on the window's edge, the window has CraftProfit's list. Two: a new rank or specialisation of the profession
+  learned while its window is open. Close the window and open it again.
+- New: a line on screen says so each time such a window opens, with the spell to open it with ("For
+  CraftProfit's recipe list, open this window with Engineering instead of Goblin Engineer."), and again when
+  you change a recipe list option there. Chat has the whole reason once per login.
+- Fixed: once the game had closed the profession window on a click (0.6.0 and 0.6.1), that profession kept the
+  game's own recipe list on that character in every later window, also when the close was a one-off. What
+  those versions remembered is dropped. A close is now remembered only for the spell the window was opened
+  with, and forgotten when the profession gets a new rank or specialisation. /cf sort retry forgets it too.
+- Fixed: a report of a closed window could name the wrong spell as "cast as it opened" after another
+  profession was chosen inside the window.
+
 ## 0.6.1
 
 - The options window (/cf options) is built like the game's own Options window: the same frame and tabs, and a

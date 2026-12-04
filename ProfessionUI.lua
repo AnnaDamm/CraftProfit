@@ -1255,16 +1255,19 @@ end
 -- UseContainerItem after the bank was opened next to the profession window).
 
 -- Rebuilds our list from the one on screen (or hides it when both options are off).
-function UI:RefreshProfitList(dataProvider)
+-- asked: the player changed one of the list's options just now. In a window where our list steps aside
+-- (ProfitList.lua, Aside) the change shows nothing, so the line that says why is put on screen again.
+function UI:RefreshProfitList(dataProvider, asked)
 	local list = self.ProfitList
 	if not list then return false end
+	if asked then list.asideShown = nil end
 	return list:Refresh(dataProvider)
 end
 
 function UI:SetSortByProfit(enabled)
 	CP.settings.sortByProfit = enabled and true or false
 	CP.touched.sortByProfit = true -- keep the choice if a late-loaded database is adopted
-	self:RefreshProfitList()
+	self:RefreshProfitList(nil, true)
 	local form = ProfessionsFrame and ProfessionsFrame.CraftingPage and ProfessionsFrame.CraftingPage.SchematicForm
 	if form and form.cpPanel then form.cpPanel.SortCheck:SetChecked(CP.settings.sortByProfit) end
 	CP:Fire("SORT_CHANGED", CP.settings.sortByProfit)
@@ -1273,7 +1276,7 @@ end
 function UI:SetProfitableOnly(enabled)
 	CP.settings.profitableOnly = enabled and true or false
 	CP.touched.profitableOnly = true -- keep the choice if a late-loaded database is adopted
-	self:RefreshProfitList()
+	self:RefreshProfitList(nil, true)
 	CP:Fire("FILTER_CHANGED", CP.settings.profitableOnly)
 end
 

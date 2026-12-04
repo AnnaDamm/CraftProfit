@@ -228,9 +228,11 @@ function Blocked:Request(text, detail)
 	self:Note("CraftProfit: " .. text)
 end
 
--- Which spell opened the session. A profession is opened by casting one of its spells, and one player whose
--- window closes opens it with a specialisation spell: the player's last successful cast around the moment
--- the session opened says which it was. Kept as text for the record of a close and used for nothing else.
+-- Which spell opened the session. A profession is opened by casting one of its spells: the player's last
+-- successful cast around the moment the session opened says which it was. `opener` is the text for the
+-- record of a close, `openerID` what the recipe list goes by (ProfitList.lua: which sessions it asks the
+-- game for a recipe in). Not known (nil) when no cast came with the session: the window's own tab or key
+-- opened it, or a link did.
 Blocked.openerBefore, Blocked.openerAfter = 1.5, 0.5
 
 local function SpellText(spellID)
@@ -243,15 +245,22 @@ function Blocked:PlayerCast(spellID)
 	local now = Now()
 	self.lastCastAt, self.lastCastID = now, spellID -- two fields: this runs for every cast, no table each time
 	-- the cast can also arrive just after the session's own event
-	if self.sessionAt and not self.opener and now - self.sessionAt <= self.openerAfter then self.opener = SpellText(spellID) end
+	if self.sessionAt and not self.opener and now - self.sessionAt <= self.openerAfter then
+		self.opener, self.openerID = SpellText(spellID), spellID
+		CP:Fire("SESSION_OPENER") -- the recipe list may have been drawn already (ProfitList.lua)
+	end
 end
 
+-- Every TRADE_SKILL_SHOW starts a session of its own, also one that follows another without a close between
+-- them (another profession chosen inside the window). Up to 0.6.1 such a session kept the spell of the one
+-- before it, so a record could name a spell that had nothing to do with the window it was about ("cast as it
+-- opened: Engineering" on an Alchemy window).
 function Blocked:SessionOpened()
 	local now = Now()
 	if self.lastCastAt and now - self.lastCastAt <= self.openerBefore then
-		self.opener = SpellText(self.lastCastID)
-	elseif not self.sessionAt then
-		self.opener = nil -- a new session with no cast before it: a link, or the cast is still to come
+		self.opener, self.openerID = SpellText(self.lastCastID), self.lastCastID
+	else
+		self.opener, self.openerID = nil, nil -- no cast before it; one that is still to come sets it (PlayerCast)
 	end
 	self.sessionAt = now
 end

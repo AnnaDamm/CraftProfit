@@ -155,10 +155,10 @@ function Options:Spec()
 	Add({ kind = "choice", key = "rowTag", label = "Tag shows", sub = true, parent = "showRowTags",
 		tooltip = "Rows are narrow; the profit alone leaves the most room for recipe names. Full numbers are always in the profit panel.",
 		choices = { { "profit", "Net profit (+12.4g)" }, { "margin", "Margin (+27%)" }, { "both", "Profit and margin" } } })
-	Add({ kind = "choice", key = "recipeList", label = "Recipe list", onSet = function() CP.UI:RefreshProfitList() end,
+	Add({ kind = "choice", key = "recipeList", label = "Recipe list", onSet = function() CP.UI:RefreshProfitList(nil, true) end,
 		tooltip = "How the profession window lists recipes. One list: every recipe in one list sorted by name (or by profit with Sort recipes by profit on), without the category headers. Favorites stay on top, recipes you have not learned go last under Unlearned.",
 		choices = { { "groups", "By category" }, { "flat", "One list" } } })
-	Add({ kind = "check", key = "showUnlearned", label = "Show unlearned recipes", onSet = function() CP.UI:RefreshProfitList() end,
+	Add({ kind = "check", key = "showUnlearned", label = "Show unlearned recipes", onSet = function() CP.UI:RefreshProfitList(nil, true) end,
 		tooltip = "Also list the recipes of the open profession you have not learned yet, below the divider: grey, with a padlock. Click one to see its reagents, cost and profit, and where to learn it (trainers and vendors CraftPath recorded, when CraftPath is installed)." })
 	Add({ kind = "check", key = "sortByProfit", label = "Sort recipes by profit", onSet = function(v) CP.UI:SetSortByProfit(v) end,
 		tooltip = "Within each category, list the most profitable recipes first." })
