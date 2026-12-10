@@ -120,8 +120,10 @@ function UI:CooldownText(recipeID)
 	if not CP.settings.showCooldowns or not recipeID then return nil end
 	local tradeSkill = C_TradeSkillUI
 	if not (tradeSkill and type(tradeSkill.GetRecipeCooldown) == "function") then return nil end
-	local ok, left = pcall(tradeSkill.GetRecipeCooldown, recipeID)
+	local ok, left, _, charges = pcall(tradeSkill.GetRecipeCooldown, recipeID)
 	if not ok or type(left) ~= "number" then return nil end
+	-- a recipe with charges left can be crafted now: the cooldown is only the time to the next charge
+	if type(charges) == "number" and charges > 0 then return nil end
 	return self.CooldownLabel(left, time())
 end
 
