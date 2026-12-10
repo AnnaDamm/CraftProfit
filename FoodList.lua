@@ -6,8 +6,9 @@
 -- Which dish gives the bonus is read from the item's tooltip. When no tooltip speaks of experience, the Well Fed
 -- dishes are listed instead and the header says so.
 --
--- While it shows, Sort by profit and Profitable only do not apply (a dish is eaten, not sold) and their Filter
--- menu entries are unticked; ticking one of them turns the food list off. In every other profession, and in
+-- While it shows, Sort by profit and Profitable only do not apply (a dish is eaten, not sold): the Filter menu, the
+-- profit panel's Sort checkbox and /cf show them as off (UI:SortShown, UI:ProfitableShown), and switching one on,
+-- wherever (menu, panel, options, /cf), turns the food list off (UI:SetSortByProfit / SetProfitableOnly). In every other profession, and in
 -- Cooking with the food list off, they are as the player set them: nothing is changed in the settings.
 
 local _, CP = ...
@@ -33,9 +34,26 @@ function FoodList:Shown()
 	return CP.settings.foodList and InCooking() or false
 end
 
+-- Stores the choice without redrawing (the caller draws once).
+local function Store(enabled)
+	CP.settings.foodList = enabled and true or false
+	CP.touched.foodList = true -- keep the choice if a late-loaded database is adopted
+end
+
+-- Ticks or unticks the food list and redraws the list once (not through SETTINGS_CHANGED, which would draw it
+-- a second time). The profit panel's Sort checkbox follows: it shows unticked while the food list shows.
 function FoodList:Set(enabled)
-	CP:SetSetting("foodList", enabled and true or false)
+	Store(enabled)
 	CP.UI:RefreshProfitList(nil, true)
+	CP.UI:SyncSortCheck()
+end
+
+-- Sort by profit or Profitable only switched on while the food list shows: the food list goes. No redraw here,
+-- the switch that called this draws the list.
+function FoodList:Leave()
+	if not self:Shown() then return false end
+	Store(false)
+	return true
 end
 
 ---------------------------------------------------------------------------
@@ -83,8 +101,10 @@ local function Kind(itemID)
 		if C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, itemID) end
 		return nil
 	end
-	local kind = FoodList.ReadKind(TooltipText(itemID))
-	if kind.xp or kind.fed then kinds[itemID] = kind end -- anything else may still be loading: read again
+	local text = TooltipText(itemID)
+	local kind = FoodList.ReadKind(text)
+	-- the item data is loaded: what it says is final (an empty text may still be on its way: read again)
+	if text ~= "" then kinds[itemID] = kind end
 	return kind
 end
 

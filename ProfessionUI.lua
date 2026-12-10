@@ -1219,7 +1219,7 @@ function UI:UpdateDetail(form, recipeInfo)
 		p.Net:SetText(Gray("\226\128\148"))
 	end
 
-	p.SortCheck:SetChecked(CP.settings.sortByProfit and true or false)
+	p.SortCheck:SetChecked(UI:SortShown())
 	p.CraftCheck:SetChecked(CP.settings.craftIntermediates and true or false)
 	p.VendorCheck:SetChecked(CP.settings.netBasis == "vendor")
 end
@@ -1267,16 +1267,37 @@ function UI:RefreshProfitList(dataProvider, asked)
 	return list:Refresh(dataProvider)
 end
 
+-- Cheapest XP food first (FoodList.lua) sets Sort by profit and Profitable only aside while it shows: they count
+-- as off there, and switching one on (from anywhere) turns the food list off.
+local function FoodListShown()
+	return CP.FoodList ~= nil and CP.FoodList:Shown()
+end
+
+function UI:SortShown()
+	return CP.settings.sortByProfit and not FoodListShown() or false
+end
+
+function UI:ProfitableShown()
+	return CP.settings.profitableOnly and not FoodListShown() or false
+end
+
+-- The profit panel's Sort checkbox shows what the list does.
+function UI:SyncSortCheck()
+	local form = ProfessionsFrame and ProfessionsFrame.CraftingPage and ProfessionsFrame.CraftingPage.SchematicForm
+	if form and form.cpPanel then form.cpPanel.SortCheck:SetChecked(self:SortShown()) end
+end
+
 function UI:SetSortByProfit(enabled)
+	if enabled and CP.FoodList then CP.FoodList:Leave() end
 	CP.settings.sortByProfit = enabled and true or false
 	CP.touched.sortByProfit = true -- keep the choice if a late-loaded database is adopted
 	self:RefreshProfitList(nil, true)
-	local form = ProfessionsFrame and ProfessionsFrame.CraftingPage and ProfessionsFrame.CraftingPage.SchematicForm
-	if form and form.cpPanel then form.cpPanel.SortCheck:SetChecked(CP.settings.sortByProfit) end
+	self:SyncSortCheck()
 	CP:Fire("SORT_CHANGED", CP.settings.sortByProfit)
 end
 
 function UI:SetProfitableOnly(enabled)
+	if enabled and CP.FoodList and CP.FoodList:Leave() then self:SyncSortCheck() end
 	CP.settings.profitableOnly = enabled and true or false
 	CP.touched.profitableOnly = true -- keep the choice if a late-loaded database is adopted
 	self:RefreshProfitList(nil, true)
@@ -1380,29 +1401,14 @@ function UI:Setup()
 			if CP:GamepadUI() then return end
 			rootDescription:CreateDivider()
 			rootDescription:CreateTitle("CraftProfit")
-			-- While the Cooking food list shows, these two do not apply: unticked there, and ticking one turns the
-			-- food list off (FoodList.lua).
+			-- While the Cooking food list shows, these two count as off; switching one on turns it off (FoodList.lua)
 			local food = CP.FoodList
-			local function FoodShown() return food and food:Shown() end
-			local function LeaveFoodList()
-				if FoodShown() then
-					food:Set(false)
-					return true
-				end
-				return false
-			end
 			rootDescription:CreateCheckbox("Sort by profit",
-				function() return CP.settings.sortByProfit and not FoodShown() end,
-				function()
-					local wasFood = LeaveFoodList()
-					UI:SetSortByProfit(wasFood or not CP.settings.sortByProfit)
-				end)
+				function() return UI:SortShown() end,
+				function() UI:SetSortByProfit(not UI:SortShown()) end)
 			rootDescription:CreateCheckbox("Profitable only",
-				function() return CP.settings.profitableOnly and not FoodShown() end,
-				function()
-					local wasFood = LeaveFoodList()
-					UI:SetProfitableOnly(wasFood or not CP.settings.profitableOnly)
-				end)
+				function() return UI:ProfitableShown() end,
+				function() UI:SetProfitableOnly(not UI:ProfitableShown()) end)
 			-- Cooking only: the dishes with the experience bonus, cheapest per portion first
 			if food and food.InCooking() then
 				rootDescription:CreateCheckbox("Cheapest XP food first",

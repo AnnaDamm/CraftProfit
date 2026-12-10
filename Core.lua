@@ -1163,10 +1163,10 @@ local function HandleSlash(input)
 			CP:Print("nothing to retry: CraftProfit's recipe list is not held back for any profession of this character.")
 		end
 	elseif cmd == "sort" then
-		CP.UI:SetSortByProfit(not CP.settings.sortByProfit)
+		CP.UI:SetSortByProfit(not CP.UI:SortShown()) -- in Cooking's food list it counts as off (FoodList.lua)
 		CP:Print("sort by profit %s", CP.settings.sortByProfit and "on" or "off")
 	elseif cmd == "profit" then
-		CP.UI:SetProfitableOnly(not CP.settings.profitableOnly)
+		CP.UI:SetProfitableOnly(not CP.UI:ProfitableShown())
 		CP:Print("profitable only %s", CP.settings.profitableOnly and "on" or "off")
 	elseif cmd == "tag" then
 		local mode = rest:lower()
