@@ -46,6 +46,8 @@ function FoodList:Set(enabled)
 	Store(enabled)
 	CP.UI:RefreshProfitList(nil, true)
 	CP.UI:SyncSortCheck()
+	-- the options page shows Sort by profit and Profitable only as the list does (Options:Checked)
+	if CP.Options then CP.Options:Refresh() end
 end
 
 -- Sort by profit or Profitable only switched on while the food list shows: the food list goes. No redraw here,
