@@ -5,7 +5,9 @@
 --     it), and only for a market with enough listings (on average at least 1000 in the last 7 days).
 --   * Processing: for a material (cloth, leather, ore, meat, ...), what one unit is worth processed, for every
 --     learned recipe that uses it and makes a reagent (Linen Cloth -> Bolt of Linen Cloth), and for cooking every
---     recipe; against selling it raw, and the craft's profit per hour. Then whether to process it or sell it raw.
+--     recipe; against selling it raw. Then whether to process it (with how much more per hour of crafting than
+--     selling raw) or sell it raw.
+-- The lines are kept short: a wide line widens the whole item tooltip (see Tooltip.lua).
 --   * Make or buy: for an item you can craft, buying it on the AH against crafting it from reagents you have
 --     (each worth what it would bring sold raw) and from reagents bought.
 -- Each has its own switch under Options > Tooltips.
@@ -94,9 +96,9 @@ function Advice:AddSellLine(lines, itemID)
 	if verdict == "ah" then
 		text = CP:Color(GREEN, string.format("Sell on the AH (+%d%%, %s each)", rounded, CP:FormatMoneyShort(more, { sign = true })))
 	elseif verdict == "vendor-small" then
-		text = CP:Color(ORANGE, string.format("Sell to a vendor (AH only +%d%%)", rounded))
+		text = CP:Color(ORANGE, string.format("Sell to a vendor (AH +%d%%)", rounded))
 	elseif verdict == "vendor" then
-		text = CP:Color(ORANGE, "Sell to a vendor (pays as much as the AH or more)")
+		text = CP:Color(ORANGE, "Sell to a vendor (AH pays no more)")
 	end
 	if text then lines[#lines + 1] = { text, "", kind = "sell" } end
 end
@@ -142,13 +144,17 @@ local function BuildIndex()
 	return usedIn
 end
 
--- Is the item itself a reagent (the item info's flag, or a known recipe uses it)?
+-- Is the item itself a reagent (the item info's flag, or a known recipe uses it)? nil while the client has not
+-- loaded the item yet (its data is asked for; the rows are not kept then, so the next tooltip asks again).
 local function IsReagent(itemID)
 	local known = reagentCache[itemID]
 	if known ~= nil then return known end
 	if not (C_Item and C_Item.GetItemInfo) then return false end
 	local info = { pcall(C_Item.GetItemInfo, itemID) }
-	if not (info[1] and info[2]) then return false end -- not loaded yet: ask again next time
+	if not (info[1] and info[2]) then
+		if C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, itemID) end
+		return nil
+	end
 	index = index or BuildIndex()
 	local answer = (info[ITEM_INFO_IS_REAGENT + 1] and true) or (index[itemID] ~= nil)
 	reagentCache[itemID] = answer
@@ -194,37 +200,39 @@ function Advice.GainPerHour(perUnit, raw, qty, seconds)
 	return (perUnit - raw) * qty * 3600 / seconds
 end
 
+-- The rows, and whether they are complete (false while an output's item data is still loading).
 local function BuildRows(itemID)
 	index = index or BuildIndex()
-	local rows = {}
+	local rows, complete = {}, true
 	for _, use in ipairs(index[itemID] or {}) do
 		local output = use.output
+		local cooking = CP.Calc:IsCooking(use.recipeID)
+		local reagent = output and not cooking and IsReagent(output)
+		if reagent == nil and not cooking then complete = false end
 		-- intermediate products (the output is itself a reagent), and every cooking recipe
-		if output and output ~= itemID and (IsReagent(output) or CP.Calc:IsCooking(use.recipeID)) then
+		if output and output ~= itemID and (reagent or cooking) then
 			local eco = CP.Calc:Get(use.recipeID)
 			local net = eco and CP.Calc:PickNet(eco)
-			local seconds = CastSeconds(use.recipeID)
 			rows[#rows + 1] = {
 				name = ItemName(output),
 				qty = use.qty,
 				perUnit = net and Advice.WorthPerUnit(net, ChargedInCraft(eco, itemID, use.qty), use.qty),
-				perHour = net and seconds and net * 3600 / seconds or nil,
-				seconds = seconds,
+				seconds = CastSeconds(use.recipeID),
 			}
 		end
 	end
 	table.sort(rows, function(a, b)
 		return (a.perUnit or -math.huge) > (b.perUnit or -math.huge)
 	end)
-	return rows
+	return rows, complete
 end
 
 function Advice:ProcessRows(itemID)
 	local rows = rowsCache[itemID]
 	if rows then return rows end
-	rows = BuildRows(itemID)
-	-- names still loading: build again next time
-	local complete = true
+	local complete
+	rows, complete = BuildRows(itemID)
+	-- item data or names still loading: build again next time
 	for _, row in ipairs(rows) do
 		if not row.name then
 			complete = false
@@ -268,17 +276,17 @@ function Advice:AddProcessLines(lines, itemID)
 	if #rows == 0 then return end
 	local raw, where = self:RawValue(itemID)
 
-	lines[#lines + 1] = { "Processed (one unit is worth)", "", true, kind = "process" }
+	-- one unit of the material: what each recipe makes of it, and how much more than selling it raw
+	lines[#lines + 1] = { "Processed, one unit is worth", "", true, kind = "process" }
 	if raw then
-		lines[#lines + 1] = { "  Sold raw (" .. where .. ")", Money(raw) .. " each", kind = "process" }
+		lines[#lines + 1] = { "  Sold raw (" .. where .. ")", Money(raw), kind = "process" }
 	end
 	for i = 1, math.min(#rows, MAX_PROCESS_LINES) do
 		local row = rows[i]
 		local right
 		if row.perUnit then
-			right = Money(row.perUnit) .. " each"
-			if raw then right = right .. " (" .. Signed(row.perUnit - raw, " vs raw") .. ")" end
-			if row.perHour then right = right .. "  " .. Signed(row.perHour, "/h") end
+			right = Money(row.perUnit)
+			if raw then right = right .. " (" .. Signed(row.perUnit - raw) .. ")" end
 		else
 			right = CP:Color(CP.COLORS.gray, "no price")
 		end
@@ -289,14 +297,15 @@ function Advice:AddProcessLines(lines, itemID)
 	local verdict, row, percent, gain = self.ProcessVerdict(rows, raw, Setting("sellThreshold", 10), Setting("processGoldPerHour", 3))
 	if not verdict then return end
 	local rounded = math.floor(percent + 0.5)
-	local hourly = gain and gain > 0 and (", " .. CP:FormatMoneyShort(gain, { sign = true }) .. "/h") or ""
+	-- the only per-hour figure: how much more than selling raw processing earns per hour of crafting
+	local hourly = gain and gain > 0 and (", " .. CP:FormatMoneyShort(gain, { sign = true }) .. "/h over raw") or ""
 	local text
 	if verdict == "process" then
-		text = CP:Color(GREEN, string.format("  Process it into %s (+%d%% vs raw%s)", row.name, rounded, hourly))
+		text = CP:Color(GREEN, string.format("  Process: %s (+%d%%%s)", row.name, rounded, hourly))
 	elseif verdict == "raw-small" then
-		text = CP:Color(ORANGE, string.format("  Sell it raw (processing only +%d%%%s)", rounded, hourly))
+		text = CP:Color(ORANGE, string.format("  Sell raw (processing +%d%%)", rounded))
 	else
-		text = CP:Color(ORANGE, "  Sell it raw (processing does not pay)")
+		text = CP:Color(ORANGE, "  Sell raw (processing does not pay)")
 	end
 	lines[#lines + 1] = { text, "", kind = "process" }
 end
@@ -328,8 +337,10 @@ function Advice:MakeOrBuy(itemID)
 			complete = false
 		end
 	end
+	local buy, buyKind = CP:GetReagentCost(itemID)
 	return {
-		buy = CP:GetReagentCost(itemID),
+		buy = buy,
+		buyAtVendor = buyKind == "vendor", -- CraftProfit's buy price is the vendor's when that is cheaper
 		craftOwn = complete and own / made or nil,
 		craftBought = eco.costComplete and eco.cost / made or nil,
 	}
@@ -339,7 +350,9 @@ function Advice:AddMakeOrBuyLines(lines, itemID)
 	local answer = self:MakeOrBuy(itemID)
 	if not answer or not answer.buy then return end
 	lines[#lines + 1] = { "Make or buy (per item)", "", true, kind = "makebuy" }
-	lines[#lines + 1] = { "  Buy on the AH", Money(answer.buy), kind = "makebuy" }
+	-- "*" marks a vendor price, as in the profession window
+	local buyText = Money(answer.buy) .. (answer.buyAtVendor and " *" or "")
+	lines[#lines + 1] = { "  Buy", buyText, kind = "makebuy" }
 	if answer.craftOwn then
 		lines[#lines + 1] = { "  Craft from your reagents", Money(answer.craftOwn), kind = "makebuy" }
 	end
@@ -352,7 +365,9 @@ function Advice:AddMakeOrBuyLines(lines, itemID)
 	if not craft then return end
 	local difference = craft - answer.buy
 	local text
-	if difference > 0 then
+	if math.abs(difference) < 1 then
+		text = "  Crafting costs the same"
+	elseif difference > 0 then
 		text = "  Buying is " .. Money(difference) .. " cheaper"
 	else
 		text = "  Crafting is " .. Money(-difference) .. " cheaper"
