@@ -28,6 +28,7 @@ CP.defaults = {
 	showUnlearned = false,        -- recipe list: also the open profession's unlearned recipes (ProfitList.lua, Unlearned.lua)
 	recipeList = "groups",        -- profession recipe list: groups (Blizzard's categories) | flat (one list, Favorites on top)
 	profitableOnly = false,       -- profession list shows only recipes with a craft profit above zero
+	profitPer = "craft",          -- recipe tags, sort and profitable only use the profit per: craft | minute | hour (CraftTime.lua)
 	craftIntermediates = false,   -- price reagents you can craft (learned recipe) at their own craft cost
 	craftOnlyWhenCheaper = true,  -- ...but only when that beats the buy price
 	scanButton = true,
@@ -1059,8 +1060,9 @@ local function PrintStatus()
 	if CP.Share then CP:Print(CP.Share:Status()) end
 	local crafts = 0
 	for _ in pairs(CP.crafts or {}) do crafts = crafts + 1 end
-	CP:Print("AH cut %d%%, sale basis %s, net shown %s, sort by profit %s, profitable only %s, craft intermediates %s (%d craftable items known), trainer tags %s.",
+	CP:Print("AH cut %d%%, sale basis %s, net shown %s, profit per %s, sort by profit %s, profitable only %s, craft intermediates %s (%d craftable items known), trainer tags %s.",
 		math.floor(CP.settings.ahCut * 100 + 0.5), CP.settings.saleBasis, CP.settings.netBasis or "ah",
+		CP.settings.profitPer or "craft",
 		CP.settings.sortByProfit and "on" or "off", CP.settings.profitableOnly and "on" or "off",
 		CP.settings.craftIntermediates and "on" or "off", crafts,
 		CP.settings.trainerTags and "on" or "off")
@@ -1078,6 +1080,7 @@ local function PrintHelp()
 	CP:Print("  /cf tsm sale | cost | sold <TSM price string> - any TSM price string (the options list every TSM source)")
 	CP:Print("  /cf sort - toggle sort recipes by profit (/cf sort retry: CraftProfit's recipe list again where the game closed the window on a click)")
 	CP:Print("  /cf profit - toggle listing only profitable crafts")
+	CP:Print("  /cf per craft | minute | hour - recipe tags, sort and profitable only by profit per craft, or per minute / hour of crafting")
 	CP:Print("  /cf tag profit | margin | both - what the recipe rows show")
 	CP:Print("  /cf net ah | vendor - show profit for selling on the AH or to a vendor")
 	CP:Print("  /cf dock below | right - where the profit panel goes when the recipe has no room for it")
@@ -1167,6 +1170,14 @@ local function HandleSlash(input)
 	elseif cmd == "profit" then
 		CP.UI:SetProfitableOnly(not CP.settings.profitableOnly)
 		CP:Print("profitable only %s", CP.settings.profitableOnly and "on" or "off")
+	elseif cmd == "per" then
+		local per = rest:lower()
+		if per == "craft" or CP.CraftTime.UNITS[per] then
+			CP.CraftTime:SetUnit(per)
+			CP:Print("recipe tags and sorting now use the profit per %s", per)
+		else
+			CP:Print("usage: /cf per craft | minute | hour (now %s)", tostring(CP.settings.profitPer or "craft"))
+		end
 	elseif cmd == "tag" then
 		local mode = rest:lower()
 		if mode == "profit" or mode == "margin" or mode == "both" then
