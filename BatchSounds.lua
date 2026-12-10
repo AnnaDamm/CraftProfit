@@ -129,7 +129,9 @@ local function OnCastSucceeded(spellID)
 	if batch and spellID == batch.spellID and batch.left <= 0 then EndBatch(true) end
 end
 
--- The count asked for: a post-hook, it changes nothing about the craft (as Scanner.lua does for AH purchases).
+-- The count asked for. A new post-hook on C_TradeSkillUI.CraftRecipe (hooksecurefunc, the call wrapped in
+-- pcall): it runs after the game's own function, only records the recipe and the count, and calls no protected
+-- function. CraftProfit hooks C_AuctionHouse.ConfirmCommoditiesPurchase and PlaceBid the same way (Scanner.lua).
 if C_TradeSkillUI and type(C_TradeSkillUI.CraftRecipe) == "function" and hooksecurefunc then
 	pcall(hooksecurefunc, C_TradeSkillUI, "CraftRecipe", function(recipeID, count)
 		pcall(OnCraftRequested, recipeID, count)
