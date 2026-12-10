@@ -1402,7 +1402,9 @@ function UI:Setup()
 			rootDescription:CreateCheckbox("One list (no categories)",
 				function() return CP.settings.recipeList == "flat" end,
 				function() UI:SetOneList(CP.settings.recipeList ~= "flat") end)
-			-- recipes not learned yet, with their profit and where to learn them, after the learned ones
+			-- recipes not learned yet, with their profit and where to learn them, after the learned ones. This is
+			-- CraftProfit's option (it sits under the CraftProfit title above), not the client's own learned /
+			-- unlearned filter (C_TradeSkillUI.SetShowUnlearned, which Unlearned.lua only reads for /cf unlearned).
 			rootDescription:CreateCheckbox("Show unlearned recipes",
 				function() return CP.settings.showUnlearned and true or false end,
 				function() UI:SetShowUnlearned(not CP.settings.showUnlearned) end)
