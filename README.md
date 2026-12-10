@@ -40,6 +40,10 @@ can skip the scan. Pick a specific source in the options or with `/cf source`.
   window's Filter menu, the panel checkbox, or `/cf sort`.
 - **Profitable only**: show only recipes with a craft profit above zero (losses, break-even and missing prices are hidden). Toggle it
   in the Filter menu, the options, or `/cf profit`.
+- **Cheapest XP food first** (Cooking): in the Cooking window's Filter menu. The list shows only the dishes you can
+  cook that give the experience bonus (read from their tooltips; Well Fed dishes when no tooltip mentions it), cheapest
+  per portion first, with the cost of a portion as the tag. Sort by profit and Profitable only do not apply while it
+  shows (their ticks are kept for every other profession); ticking one of them turns the food list off.
 - **One list**: Options > Profession window > Recipe list. All recipes in one list without category headers;
   Favorites stay on top, unlearned recipes last under "Unlearned".
 - **Unlearned recipes**: Options > Profession window > Show unlearned recipes. Every recipe of the profession

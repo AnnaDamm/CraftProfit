@@ -28,6 +28,7 @@ CP.defaults = {
 	showUnlearned = false,        -- recipe list: also the open profession's unlearned recipes (ProfitList.lua, Unlearned.lua)
 	recipeList = "groups",        -- profession recipe list: groups (Blizzard's categories) | flat (one list, Favorites on top)
 	profitableOnly = false,       -- profession list shows only recipes with a craft profit above zero
+	foodList = false,             -- Cooking: Cheapest XP food first (FoodList.lua), kept for the next time Cooking is opened
 	craftIntermediates = false,   -- price reagents you can craft (learned recipe) at their own craft cost
 	craftOnlyWhenCheaper = true,  -- ...but only when that beats the buy price
 	scanButton = true,

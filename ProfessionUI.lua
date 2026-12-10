@@ -113,7 +113,10 @@ function UI:TagText(net, margin)
 	return text
 end
 
-local function RowTagText(eco)
+local function RowTagText(eco, recipeID)
+	-- Cheapest XP food first: what a portion costs (FoodList.lua)
+	local foodTag = CP.FoodList and CP.FoodList:TagFor(recipeID)
+	if foodTag then return foodTag end
 	local net, margin = UI:DisplayNet(eco)
 	return UI:TagText(net, margin)
 end
@@ -138,7 +141,7 @@ function UI:UpdateRow(row, node)
 	end
 	local tagWidth = TAG_WIDTH[CP.settings.rowTag or "profit"] or TAG_WIDTH.profit
 	row.cpProfit:SetWidth(tagWidth)
-	row.cpProfit:SetText(RowTagText(eco))
+	row.cpProfit:SetText(RowTagText(eco, info.recipeID))
 	row.cpProfit:Show()
 
 	row.cpProfit:ClearAllPoints()
@@ -1377,12 +1380,35 @@ function UI:Setup()
 			if CP:GamepadUI() then return end
 			rootDescription:CreateDivider()
 			rootDescription:CreateTitle("CraftProfit")
+			-- While the Cooking food list shows, these two do not apply: unticked there, and ticking one turns the
+			-- food list off (FoodList.lua).
+			local food = CP.FoodList
+			local function FoodShown() return food and food:Shown() end
+			local function LeaveFoodList()
+				if FoodShown() then
+					food:Set(false)
+					return true
+				end
+				return false
+			end
 			rootDescription:CreateCheckbox("Sort by profit",
-				function() return CP.settings.sortByProfit end,
-				function() UI:SetSortByProfit(not CP.settings.sortByProfit) end)
+				function() return CP.settings.sortByProfit and not FoodShown() end,
+				function()
+					local wasFood = LeaveFoodList()
+					UI:SetSortByProfit(wasFood or not CP.settings.sortByProfit)
+				end)
 			rootDescription:CreateCheckbox("Profitable only",
-				function() return CP.settings.profitableOnly end,
-				function() UI:SetProfitableOnly(not CP.settings.profitableOnly) end)
+				function() return CP.settings.profitableOnly and not FoodShown() end,
+				function()
+					local wasFood = LeaveFoodList()
+					UI:SetProfitableOnly(wasFood or not CP.settings.profitableOnly)
+				end)
+			-- Cooking only: the dishes with the experience bonus, cheapest per portion first
+			if food and food.InCooking() then
+				rootDescription:CreateCheckbox("Cheapest XP food first",
+					function() return CP.settings.foodList and true or false end,
+					function() food:Set(not CP.settings.foodList) end)
+			end
 			rootDescription:CreateCheckbox("Vendor net",
 				function() return CP.settings.netBasis == "vendor" end,
 				function() CP:SetSetting("netBasis", CP.settings.netBasis == "vendor" and "ah" or "vendor") end)
