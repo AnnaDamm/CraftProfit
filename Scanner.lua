@@ -143,6 +143,24 @@ function Scanner:GetAge(itemID)
 	return nil
 end
 
+-- Average number of units listed over the scans of the last `days` days (a zero sample counts: the item was
+-- gone). Second return: how many scans that is. nil when no scan of the item falls into those days.
+function Scanner:GetAverageListed(itemID, days)
+	local h = CP:GetRealmDB().history[itemID]
+	if not h or #h == 0 then return nil end
+	local since = time() - days * 86400
+	local sum, scans = 0, 0
+	for _, sample in ipairs(h) do
+		local sampleTime, quantity = sample[1], sample[3]
+		if sampleTime and sampleTime >= since then
+			sum = sum + (quantity or 0)
+			scans = scans + 1
+		end
+	end
+	if scans == 0 then return nil end
+	return sum / scans, scans
+end
+
 -- Units that disappeared between consecutive scans, extrapolated to 24h. Needs >= 2 scans
 -- at least an hour apart. Counts expired/cancelled auctions as sold, so treat it as an upper bound.
 function Scanner:GetSoldPerDay(itemID)
