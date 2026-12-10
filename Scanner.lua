@@ -111,6 +111,29 @@ function Scanner:GetQuantity(itemID)
 	return rec and rec[2] or nil
 end
 
+-- How much of an item the Auction House had listed, from the scan history (one sample per full scan, a zero
+-- sample when the item had disappeared). nil without any sample. Otherwise:
+--   last, lastTime: units in the newest sample and when it was taken
+--   average, scans: average units over the samples of the last `days` days and how many there are
+--                   (average is nil when none falls into those days)
+function Scanner:GetListedStock(itemID, days)
+	local h = itemID and CP:GetRealmDB().history[itemID]
+	if not h or #h == 0 then return nil end
+	local newest = h[#h]
+	local since = time() - days * 86400
+	local sum, scans = 0, 0
+	for _, sample in ipairs(h) do
+		local sampleTime, quantity = sample[1], sample[3]
+		if sampleTime and sampleTime >= since then
+			sum = sum + (quantity or 0)
+			scans = scans + 1
+		end
+	end
+	local stock = { last = newest[3] or 0, lastTime = newest[1], scans = scans }
+	if scans > 0 then stock.average = sum / scans end
+	return stock
+end
+
 -- Market price: the depth value when it belongs to the latest scan (see "Depth market value"), else the
 -- median of the lowest buyout over the last few scans where the item was listed.
 -- Second return: "depth" | "median" | "min".
