@@ -5,7 +5,8 @@
 --   Profit ≈+64c/ea  ·  ≈+6s 32c total           against what the units cost at today's prices
 --   Cost ≈1s 80c/ea (reagents at AH now)          your craft cost when you know the recipe, else the AH price
 --   [vendor] 60c: +1s 84c/ea (+18s 40c)          how much more posting brings than selling to a vendor
--- The cost is CraftProfit's current one, not what you paid: hence the ≈. The cut is CraftProfit's setting
+-- The cost is CraftProfit's current one, not what you paid: hence the ≈. The deposit is not counted (it comes back
+-- when the auction sells, and is lost when it does not). The cut is CraftProfit's setting
 -- (5% by default, /cf cut), rounded down to the copper as the game does: you get price - floor(price * cut).
 -- Option: Auction House > What you get when posting.
 
@@ -20,11 +21,10 @@ local MAX_LINES = 4
 
 local APPROX = "\226\137\136" -- "≈": the cost is today's, not what was paid
 local VENDOR_ICON = "|TInterface\\GossipFrame\\VendorGossipIcon:0|t"
-local COIN = {
-	g = "|TInterface\\MoneyFrame\\UI-GoldIcon:0:0:2:0|t",
-	s = "|TInterface\\MoneyFrame\\UI-SilverIcon:0:0:2:0|t",
-	c = "|TInterface\\MoneyFrame\\UI-CopperIcon:0:0:2:0|t",
-}
+-- Core.lua's coin icons, at the font's height.
+local function Coin(denomination)
+	return string.format(CP.COIN[denomination], 0, 0)
+end
 
 ---------------------------------------------------------------------------
 -- Numbers
@@ -39,11 +39,11 @@ function SellSummary.FormatFine(copper, sign)
 	local rest = value - gold * 10000 - silver * 100
 
 	local parts = {}
-	if gold > 0 then parts[#parts + 1] = gold .. COIN.g end
-	if silver > 0 then parts[#parts + 1] = silver .. COIN.s end
+	if gold > 0 then parts[#parts + 1] = gold .. Coin("g") end
+	if silver > 0 then parts[#parts + 1] = silver .. Coin("s") end
 	if rest > 0.05 or #parts == 0 then
 		local text = string.format("%.1f", rest):gsub("%.0$", "")
-		parts[#parts + 1] = text .. COIN.c
+		parts[#parts + 1] = text .. Coin("c")
 	end
 
 	local text = table.concat(parts, " ")
@@ -212,14 +212,13 @@ CP:On("VENDOR_UPDATED", DataChanged)
 function SellSummary:Update(frame)
 	local w = EnsureWidgets(frame)
 	local itemID, unit, quantity = ReadSellFrame(frame)
-	local on = CP.settings.sellSummary and true or false
 	-- nothing changed since the last look: the lines still say the right thing
-	local signature = table.concat({ tostring(itemID), tostring(unit), quantity, dataVersion, tostring(on) }, "|")
+	local signature = table.concat({ tostring(itemID), tostring(unit), quantity, dataVersion }, "|")
 	if w.signature == signature then return end
 	w.signature = signature
 
 	local texts = {}
-	if on and itemID and unit and unit > 0 then texts = self:Texts(itemID, unit, quantity) end
+	if itemID and unit and unit > 0 then texts = self:Texts(itemID, unit, quantity) end
 	for index, line in ipairs(w.lines) do
 		local text = texts[index]
 		line:SetText(text or "")
@@ -233,7 +232,7 @@ local function SellFrames()
 	return { house.CommoditiesSellFrame, house.ItemSellFrame }
 end
 
--- Runs only while the Auction House is open.
+-- Runs only while the Auction House is open and the option is on.
 local ticker = CreateFrame("Frame")
 local elapsed = 0
 ticker:Hide()
@@ -249,5 +248,33 @@ ticker:SetScript("OnUpdate", function(_, delta)
 	end
 end)
 
-CP:RegisterEvent("AUCTION_HOUSE_SHOW", function() ticker:Show() end)
-CP:RegisterEvent("AUCTION_HOUSE_CLOSED", function() ticker:Hide() end)
+local houseOpen = false
+
+local function HideLines()
+	for _, w in pairs(widgets) do
+		w.signature = nil
+		for _, line in ipairs(w.lines) do line:Hide() end
+	end
+end
+
+local function UpdateTicker()
+	local on = CP.settings and CP.settings.sellSummary and true or false
+	ticker:SetShown(houseOpen and on)
+	if not on then HideLines() end
+end
+
+CP:RegisterEvent("AUCTION_HOUSE_SHOW", function()
+	houseOpen = true
+	UpdateTicker()
+end)
+CP:RegisterEvent("AUCTION_HOUSE_CLOSED", function()
+	houseOpen = false
+	UpdateTicker()
+end)
+CP:RegisterEvent("PLAYER_LOGIN", function()
+	-- after a /reload with the Auction House open
+	local house = _G.AuctionHouseFrame
+	houseOpen = house and house:IsShown() and true or false
+	UpdateTicker()
+end)
+CP:On("SETTINGS_CHANGED", UpdateTicker)

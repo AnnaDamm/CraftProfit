@@ -907,6 +907,7 @@ local COIN = {
 	s = "|TInterface\\MoneyFrame\\UI-SilverIcon:%d:%d:2:0|t",
 	c = "|TInterface\\MoneyFrame\\UI-CopperIcon:%d:%d:2:0|t",
 }
+CP.COIN = COIN -- for money formats of other modules (SellSummary.lua); format with the icon size twice
 
 -- opts.compact: drop copper when >= 1g, drop silver when >= 100g
 -- opts.sign: prefix "+" for positive values ("-" is always shown for negatives)
