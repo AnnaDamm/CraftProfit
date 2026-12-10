@@ -215,6 +215,7 @@ local function InitDB()
 	db.recipeCache = db.recipeCache or {} -- recipeID -> compact schematic, so costs work before a profession is opened
 	db.learned = db.learned or {}   -- charKey -> { recipeID = true } learned recipes seen on that character
 	db.realms = db.realms or {}     -- realmKey -> { prices, history, ladders, mv, purchases, lastScan }
+	db.cooldownRecipes = db.cooldownRecipes or {} -- recipeID -> true: recipes seen with a long cooldown (CraftTime.lua)
 	ApplyDefaults(db.settings, CP.defaults)
 	db.settings.masterChef = nil -- an option of test builds: Master Chef points are read from the legacy tree
 	CP.db = db
@@ -567,7 +568,7 @@ function CP:PackDB(db)
 	local out = { packed = PACK_VERSION, packedAt = now, version = db.version, settings = db.settings, realms = {}, learned = {},
 		shareImported = db.shareImported, shopping = db.shopping, shoppingMail = db.shoppingMail, blocked = db.blocked,
 		relay = db.relay, reports = db.reports, reportIds = db.reportIds, closes = db.closes, listGuard = db.listGuard,
-		legacyProbe = db.legacyProbe, probes = db.probes, recipeItems = db.recipeItems }
+		legacyProbe = db.legacyProbe, probes = db.probes, recipeItems = db.recipeItems, cooldownRecipes = db.cooldownRecipes }
 	local v = {}
 	for id, price in pairs(db.vendor or {}) do v[#v + 1] = Enc(id) .. "." .. Enc(price) end
 	out.vendor = Chunks(v)
@@ -652,7 +653,7 @@ function CP:UnpackDB(p)
 	local db = { version = p.version, settings = p.settings or {}, vendor = {}, learned = {}, recipeCache = {}, realms = {},
 		shareImported = p.shareImported, shopping = p.shopping, shoppingMail = p.shoppingMail, blocked = p.blocked,
 		relay = p.relay, reports = p.reports, reportIds = p.reportIds, closes = p.closes, listGuard = p.listGuard,
-		legacyProbe = p.legacyProbe, probes = p.probes, recipeItems = p.recipeItems }
+		legacyProbe = p.legacyProbe, probes = p.probes, recipeItems = p.recipeItems, cooldownRecipes = p.cooldownRecipes or {} }
 	Each(p.vendor, function(e)
 		local id, price = e:match("^(%w+)%.(%w+)$")
 		if id then db.vendor[Dec(id)] = Dec(price) end
@@ -859,6 +860,8 @@ local function AdoptCraftProfitDB(loaded, provisional, reason)
 		for k, v in pairs(provisional.recipeItems) do if loaded.recipeItems[k] == nil then loaded.recipeItems[k] = v end end
 	end
 	if provisional.probes and not loaded.probes then loaded.probes = provisional.probes end
+	-- cooldown recipes (CraftTime.lua): the ones seen this session join the saved ones
+	loaded.cooldownRecipes = M.Union(loaded.cooldownRecipes or {}, provisional.cooldownRecipes)
 	if provisional.listGuard and provisional.listGuard ~= loaded.listGuard then
 		loaded.listGuard = loaded.listGuard or {}
 		for key, guard in pairs(provisional.listGuard) do loaded.listGuard[key] = guard end

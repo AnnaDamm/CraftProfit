@@ -36,13 +36,32 @@ end
 ---------------------------------------------------------------------------
 
 local castSeconds = {} -- recipeID -> seconds, for the session (cast times do not change)
+local waitingForSpell = {} -- recipeID -> true: spell data asked for, the list redraws when it arrives
 
--- Cast time of the recipe's spell in seconds, nil while the client has no spell data for it yet.
+-- Asks the client to load a spell's data; SPELL_DATA_LOAD_RESULT says when it is there (see the end of the file).
+local function RequestSpellData(recipeID)
+	if waitingForSpell[recipeID] then return end
+	if not (C_Spell and type(C_Spell.RequestLoadSpellData) == "function") then return end
+	waitingForSpell[recipeID] = true
+	pcall(C_Spell.RequestLoadSpellData, recipeID)
+end
+
+-- Cast time of the recipe's spell in seconds, nil while the client has no spell data for it yet (it is asked
+-- for then, and the recipe list redraws once it arrives).
 function CraftTime:CastSeconds(recipeID)
 	if not recipeID then return nil end
 	local cached = castSeconds[recipeID]
 	if cached then return cached end
+	local seconds = self:ReadCastSeconds(recipeID)
+	if seconds then
+		castSeconds[recipeID] = seconds
+	else
+		RequestSpellData(recipeID)
+	end
+	return seconds
+end
 
+function CraftTime:ReadCastSeconds(recipeID)
 	local castMs
 	if C_Spell and type(C_Spell.GetSpellInfo) == "function" then
 		local ok, info = pcall(C_Spell.GetSpellInfo, recipeID)
@@ -52,10 +71,7 @@ function CraftTime:CastSeconds(recipeID)
 		if ok and name then castMs = castTime end
 	end
 	if type(castMs) ~= "number" then return nil end
-
-	local seconds = castMs / 1000
-	castSeconds[recipeID] = seconds
-	return seconds
+	return castMs / 1000
 end
 
 -- Seconds one craft takes: the cast time, but at least a global cooldown.
@@ -70,12 +86,13 @@ end
 ---------------------------------------------------------------------------
 
 -- The client tells a long cooldown in two ways: the spell's own cooldown, and, while the recipe is cooling
--- down, the time left. A recipe seen cooling down is remembered in the settings, so it still counts as a
+-- down, the time left. A recipe seen cooling down is remembered in the saved database (db.cooldownRecipes,
+-- merged key by key when a late-loaded database is adopted, kept by /cf reset), so it still counts as a
 -- cooldown recipe when it is ready again.
 function CraftTime:HasLongCooldown(recipeID)
-	local settings = CP.settings
-	if not recipeID or not settings then return false end
-	if settings.cooldownRecipes and settings.cooldownRecipes[recipeID] then return true end
+	local db = CP.db
+	if not recipeID or not db then return false end
+	if db.cooldownRecipes and db.cooldownRecipes[recipeID] then return true end
 
 	if type(GetSpellBaseCooldown) == "function" then
 		local ok, milliseconds = pcall(GetSpellBaseCooldown, recipeID)
@@ -88,10 +105,8 @@ function CraftTime:HasLongCooldown(recipeID)
 	if not (tradeSkill and type(tradeSkill.GetRecipeCooldown) == "function") then return false end
 	local ok, left, isDayCooldown = pcall(tradeSkill.GetRecipeCooldown, recipeID)
 	if ok and type(left) == "number" and (isDayCooldown or left >= LONG_COOLDOWN_SECONDS) then
-		-- written directly: CP:SetSetting would redraw the list this is asked from
-		settings.cooldownRecipes = settings.cooldownRecipes or {}
-		settings.cooldownRecipes[recipeID] = true
-		CP.touched.cooldownRecipes = true -- keep it if a late-loaded database is adopted
+		db.cooldownRecipes = db.cooldownRecipes or {}
+		db.cooldownRecipes[recipeID] = true
 		return true
 	end
 	return false
@@ -186,3 +201,25 @@ function CraftTime:SetUnit(per)
 	if per ~= "minute" and per ~= "hour" then per = "craft" end
 	CP:SetSetting("profitPer", per)
 end
+
+---------------------------------------------------------------------------
+-- Spell data arriving late
+---------------------------------------------------------------------------
+-- Until a recipe's cast time is known its rate is unknown: the tag shows a dash, Sort by profit puts it last and
+-- Profitable only leaves it out. When the data arrives the list is drawn again, once for a burst of arrivals.
+
+local REDRAW_DELAY = 0.5
+local redrawQueued = false
+
+local function Redraw()
+	redrawQueued = false
+	if CP.UI and CP.UI.RefreshAll then CP.UI:RefreshAll() end
+end
+
+CP:RegisterEvent("SPELL_DATA_LOAD_RESULT", function(_, spellID, success)
+	if not waitingForSpell[spellID] then return end
+	waitingForSpell[spellID] = nil
+	if not success or not CraftTime:Unit() or redrawQueued then return end
+	redrawQueued = true
+	C_Timer.After(REDRAW_DELAY, Redraw)
+end)

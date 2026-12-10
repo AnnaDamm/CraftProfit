@@ -811,6 +811,16 @@ end
 -- Shows as many stat rows as the height allows; the checkboxes only once all four rows fit.
 -- A "strip" panel (see PlaceBelowContent) is one line: Net profit, value, Shop.
 local PANEL_HEADER_H = 24
+-- "Net profit", with the rate after it (p.cpRateText, set by UI:UpdateDetail) unless the panel is down to its
+-- one-line layout: there the label would run into the value next to the Shop button.
+local function ApplyNetLabel(p)
+	local label = CP:Color(C.label, "Net profit")
+	if p.cpRateText and p.cpMode ~= "strip" then
+		label = label .. "  " .. p.cpRateText
+	end
+	p.NetLabel:SetText(label)
+end
+
 local function LayoutPanel(p)
 	if CapPanelHeight(p) then return end
 	if p.cpMode == "strip" then
@@ -825,9 +835,11 @@ local function LayoutPanel(p)
 		p.CraftCheck:Hide()
 		p.VendorCheck:Hide()
 		p.cpStatsShown = 0
+		ApplyNetLabel(p)
 		return
 	end
 	SetStripMode(p, false)
+	ApplyNetLabel(p)
 	FitHeader(p)
 	local h = p:GetHeight() or PANEL_HEIGHT
 	local fixed = PANEL_HEADER_H + 8 + 18 + 2 -- section label, divider gap, net row, bottom
@@ -864,16 +876,17 @@ local function LayoutPanel(p)
 	p.cpStatsShown = nStats
 end
 
--- "Net profit", and with "Profit per" minute / hour the rate after it: "Net profit  +2.7s/min".
--- The panel itself keeps the profit of one craft; a cooldown recipe gets no rate.
-local function NetLabelText(eco, net)
-	local label = CP:Color(C.label, "Net profit")
+-- With "Profit per" minute / hour, the rate shown after "Net profit": "+2.7s/min". nil without one: the
+-- panel itself keeps the profit of one craft, and a cooldown recipe gets no rate.
+local function RateText(eco, net)
+	-- a companion addon's override defines its own net (as in UI:ListNet)
+	if UI.override then return nil end
 	local unit = CP.CraftTime and CP.CraftTime:Unit()
-	if not unit or not net then return label end
+	if not unit or not net then return nil end
 	local rate, perPiece = CP.CraftTime:ListNet(eco, net)
-	if not rate or perPiece then return label end
+	if not rate or perPiece then return nil end
 	local hex = rate >= 0 and C.profit or C.loss
-	return label .. "  " .. CP:Color(hex, CP:FormatMoneyShort(rate, { sign = true }) .. unit.suffix)
+	return CP:Color(hex, CP:FormatMoneyShort(rate, { sign = true }) .. unit.suffix)
 end
 
 -- Craft time lines in the panel's tooltip: one craft, the crafted reagents' share, and the rate when chosen.
@@ -894,7 +907,7 @@ local function AddCraftTimeLines(eco)
 	end
 	GameTooltip:AddLine(text, 1, 1, 1)
 
-	local unit = craftTime:Unit()
+	local unit = not UI.override and craftTime:Unit() -- an override's net is its own (as in UI:ListNet)
 	local net = UI:DisplayNet(eco)
 	local rate = unit and craftTime.Rate(net, total, unit.seconds)
 	if rate then
@@ -1273,7 +1286,8 @@ function UI:UpdateDetail(form, recipeInfo)
 	else
 		p.Net:SetText(Gray("\226\128\148"))
 	end
-	p.NetLabel:SetText(NetLabelText(eco, net))
+	p.cpRateText = RateText(eco, net)
+	ApplyNetLabel(p)
 
 	p.SortCheck:SetChecked(CP.settings.sortByProfit and true or false)
 	p.CraftCheck:SetChecked(CP.settings.craftIntermediates and true or false)
