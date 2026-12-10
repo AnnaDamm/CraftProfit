@@ -31,6 +31,7 @@ CP.defaults = {
 	craftIntermediates = false,   -- price reagents you can craft (learned recipe) at their own craft cost
 	craftOnlyWhenCheaper = true,  -- ...but only when that beats the buy price
 	scanButton = true,
+	sellSummary = true,           -- AH sell window: what you get after the cut, profit and vendor comparison (SellSummary.lua)
 	tsmSale = "DBMarket",
 	tsmCost = "min(DBMarket, VendorBuy)",
 	tsmSoldPerDay = "DBRegionSoldPerDay",
