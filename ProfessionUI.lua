@@ -893,7 +893,8 @@ local function AddStockLines(itemID)
 	GameTooltip:AddDoubleLine("On the AH, last scan (" .. CP:FormatAge(age) .. ")", tostring(stock.last),
 		0.8, 0.8, 0.8, 1, 1, 1)
 	local average = stock.average and FormatAverage(stock.average) or "-"
-	GameTooltip:AddDoubleLine(string.format("On the AH, \195\152 last %d days (%d scans)", STOCK_DAYS, stock.scans), average,
+	-- weighted by time: a count holds until the next scan that saw a change (Scanner:GetAverageListed)
+	GameTooltip:AddDoubleLine(string.format("On the AH, \195\152 last %d days", STOCK_DAYS), average,
 		0.8, 0.8, 0.8, 1, 1, 1)
 end
 
