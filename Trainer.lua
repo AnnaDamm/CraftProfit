@@ -359,7 +359,11 @@ local function IsRecipeSpell(spellID)
 end
 
 local function AddRecipeSpellLines(tooltip, data)
-	if tooltip ~= GameTooltip or not (CP.settings and CP.settings.tooltipRecipeSpell) then return end
+	-- GameTooltip for hovered spells, ItemRefTooltip for a recipe link clicked in chat
+	if tooltip ~= GameTooltip and tooltip ~= ItemRefTooltip then return end
+	-- a line of CraftProfit's tooltip lines: the master switch (/cf tooltip) turns it off too
+	local settings = CP.settings
+	if not (settings and settings.tooltip and settings.tooltipRecipeSpell) then return end
 	-- a trainer row adds its own lines (AddTrainerLines)
 	local owner = type(tooltip.GetOwner) == "function" and tooltip:GetOwner() or nil
 	if owner and owner.cpTrainerTag then return end
@@ -372,6 +376,7 @@ local function AddRecipeSpellLines(tooltip, data)
 	for _, l in ipairs(lines) do
 		tooltip:AddDoubleLine(l[1], l[2] or "", 0.8, 0.8, 0.8, 1, 1, 1)
 	end
+	tooltip:Show() -- fits the tooltip to the added lines
 end
 
 function Trainer:InstallSpellTooltip()
