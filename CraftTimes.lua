@@ -80,6 +80,8 @@ end
 function CraftTimes.Parts(perCraft, count, all, afkMinutes, cooldown)
 	local format = CraftTimes.FormatDuration
 	local parts = { { format(perCraft) .. Muted(" each"), "one craft" } }
+	-- a recipe with a long cooldown is not crafted in a row: one craft is all there is to say
+	if cooldown then return parts end
 	if count > 1 then
 		parts[#parts + 1] = { string.format("%dx %s", count, format(perCraft * count)),
 			"the number in the box next to Create" }
@@ -88,11 +90,8 @@ function CraftTimes.Parts(perCraft, count, all, afkMinutes, cooldown)
 		parts[#parts + 1] = { Muted(string.format("all %dx ", all)) .. format(perCraft * all),
 			"everything your materials are enough for (Create All)" }
 	end
-	-- a recipe with a long cooldown is not crafted in a row
-	if not cooldown then
-		parts[#parts + 1] = { string.format("%dx", CraftTimes.FitIn(afkMinutes, perCraft)) .. Muted(string.format(" in %dm", afkMinutes)),
-			"crafts that fit before you are logged out for being away (30 minutes; counted with the minutes set in the options)" }
-	end
+	parts[#parts + 1] = { string.format("%dx", CraftTimes.FitIn(afkMinutes, perCraft)) .. Muted(string.format(" in %dm", afkMinutes)),
+		"crafts that fit before you are logged out for being away (30 minutes; counted with the minutes set in the options)" }
 	return parts
 end
 
@@ -162,10 +161,6 @@ end
 function CraftTimes:Update()
 	local page = CraftingPage()
 	if not page or not page:IsVisible() then return end
-	if not CP.settings.craftTimes then
-		self:Clear()
-		return
-	end
 	local text = EnsureLabel(page)
 	if not text then return end
 
@@ -191,7 +186,7 @@ function CraftTimes:Update()
 	text:SetText(table.concat(texts, Muted("  \194\183  ")))
 end
 
--- Runs only while a profession window is open.
+-- Runs only while a profession window is open and the option is on.
 local ticker = CreateFrame("Frame")
 ticker:Hide()
 local elapsed = 0
@@ -203,11 +198,30 @@ ticker:SetScript("OnUpdate", function(_, delta)
 	if not ok then CP:Debug("craft times: %s", tostring(err)) end
 end)
 
-CP:RegisterEvent("TRADE_SKILL_SHOW", function() ticker:Show() end)
-CP:RegisterEvent("TRADE_SKILL_CLOSE", function() ticker:Hide() end)
+local windowOpen = false
+
+-- The ticker runs while a profession window is open and the option is on; with the option off the line goes.
+local function UpdateTicker()
+	local on = CP.settings and CP.settings.craftTimes and true or false
+	ticker:SetShown(windowOpen and on)
+	if not on then CraftTimes:Clear() end
+end
+
+CP:RegisterEvent("TRADE_SKILL_SHOW", function()
+	windowOpen = true
+	UpdateTicker()
+end)
+CP:RegisterEvent("TRADE_SKILL_CLOSE", function()
+	windowOpen = false
+	UpdateTicker()
+end)
 CP:RegisterEvent("PLAYER_LOGIN", function()
 	-- after a /reload with the profession window open
 	local professions = _G.ProfessionsFrame
-	ticker:SetShown(professions and professions:IsShown() and true or false)
+	windowOpen = professions and professions:IsShown() and true or false
+	UpdateTicker()
 end)
-CP:On("SETTINGS_CHANGED", function() CraftTimes.signature = nil end)
+CP:On("SETTINGS_CHANGED", function()
+	CraftTimes.signature = nil
+	UpdateTicker()
+end)
