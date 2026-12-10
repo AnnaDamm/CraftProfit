@@ -139,6 +139,16 @@ function Vendor:GetPack(itemID)
 	return pack[1], pack[2]
 end
 
+-- A unit price for the tooltip. Vendor prices per unit can be fractions of a copper (7c for 5 is 1.4c each), which
+-- CP:FormatMoney would round to whole coppers ("1c", or "0c" for 1c for 5): below 10 copper one decimal is kept.
+local COPPER_ICON = "|TInterface\\MoneyFrame\\UI-CopperIcon:0:0:2:0|t"
+
+function Vendor.UnitText(copper)
+	if copper >= 10 then return CP:FormatMoney(copper) end
+	local text = string.format("%.1f", copper):gsub("%.0$", "")
+	return text .. COPPER_ICON
+end
+
 -- The tooltip text of what a vendor sells the item for: "20c for 5 (4c each)" or "10c each"; nil when no
 -- vendor price is known. A well-known price not yet seen at a merchant says "usual".
 function Vendor:BuyText(itemID)
@@ -147,9 +157,9 @@ function Vendor:BuyText(itemID)
 	local text
 	local size, packPrice = self:GetPack(itemID)
 	if size then
-		text = string.format("%s for %d (%s each)", CP:FormatMoney(packPrice), size, CP:FormatMoney(unit))
+		text = string.format("%s for %d (%s each)", CP:FormatMoney(packPrice), size, self.UnitText(unit))
 	else
-		text = CP:FormatMoney(unit) .. " each"
+		text = self.UnitText(unit) .. " each"
 	end
 	if kind == "seed" then text = text .. " (usual)" end
 	return text
