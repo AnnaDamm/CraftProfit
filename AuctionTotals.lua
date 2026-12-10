@@ -46,12 +46,19 @@ end
 function AuctionTotals.Sum(owned, activeStatus, cutRate, costEach)
 	local sold, open = NewTotals(), NewTotals()
 	for _, auction in ipairs(owned) do
-		local price = auction.buyoutAmount or auction.bidAmount
+		local active = auction.status == activeStatus
+		local price
+		if active then
+			-- Still up: only the buyout counts. Whether an active auction's bidAmount is per unit or for the stack
+			-- is not certain, so an auction with a bid and no buyout is left out of the "still up" total.
+			price = auction.buyoutAmount
+		else
+			price = auction.buyoutAmount or auction.bidAmount
+		end
 		if price then
-			local active = auction.status == activeStatus
 			local totals = active and open or sold
 			local quantity = auction.quantity or 1
-			-- the game's price is per unit while the auction is up, and for the whole stack once it sold
+			-- the game's buyout is per unit while the auction is up, and for the whole stack once it sold
 			local stackPrice = active and price * quantity or price
 			local gets = AuctionTotals.AfterCut(stackPrice, cutRate)
 			totals.gets = totals.gets + gets
@@ -152,12 +159,17 @@ local function PlaceOnCancellingTab(tab, summary)
 	end
 end
 
+-- text nil: the option is off. A line already made is hidden; none is made.
 local function Show(tab, place, text)
 	if not tab then return end
+	if not text then
+		if summaries[tab] then summaries[tab]:Hide() end
+		return
+	end
 	local summary = Summary(tab, place)
-	summary.Text:SetText(text or "")
+	summary.Text:SetText(text)
 	summary:SetWidth(summary.Text:GetStringWidth() + 4)
-	summary:SetShown(text ~= nil)
+	summary:Show()
 end
 
 function AuctionTotals:Update()
