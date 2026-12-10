@@ -60,7 +60,23 @@ end
 
 function List:Active()
 	local s = CP.settings
-	return s and (s.sortByProfit or s.profitableOnly or s.recipeList == "flat" or s.showUnlearned) and true or false
+	return s and (s.sortByProfit or s.profitableOnly or s.recipeList == "flat" or s.showUnlearned or s.stockFilter) and true or false
+end
+
+-- Stock filter (Options: Hide small markets): a recipe whose crafted item averaged fewer listings on the Auction
+-- House than the limit over the last days sells too rarely to be worth crafting for the AH. Soulbound products
+-- never go on the AH and are hidden too. No scan data is not a small market: such recipes stay.
+List.STOCK_DAYS = 7
+
+function List:SmallMarket(recipeID)
+	if not CP.settings.stockFilter or not recipeID then return false end
+	local eco = CP.Calc:Get(recipeID)
+	local itemID = eco and eco.outputItemID
+	if not itemID then return false end
+	if CP.Tooltip and CP.Tooltip:IsUnsellable(itemID) then return true end
+	local average = CP.Scanner:GetAverageListed(itemID, self.STOCK_DAYS)
+	local limit = tonumber(CP.settings.stockLimit) or 0
+	return average ~= nil and average < limit
 end
 
 -- Someone else's list in the window: a linked profession from chat, a guild member's, an NPC's. A click on our
@@ -604,7 +620,8 @@ function List:Emit(node, depth)
 		local net = UI:GetNet(info.recipeID)
 		if net ~= nil then self.priced = (self.priced or 0) + 1 end
 		-- profitable only: a loss, break-even or unknown result is not shown as profitable
-		if not (only and (net == nil or net <= 0)) then
+		local unprofitable = only and (net == nil or net <= 0)
+		if not unprofitable and not self:SmallMarket(info.recipeID) then
 			recipes[#recipes + 1] = { kind = "recipe", recipeID = info.recipeID, info = info, net = net,
 				data = d, depth = depth, index = #recipes + 1 }
 		end
@@ -852,7 +869,8 @@ function List:AddUnlearned(items)
 		if listed[id] == nil and not learned[id] and (search == "" or tostring(info.name):lower():find(search, 1, true)) then
 			local net = UI:GetNet(id)
 			if net ~= nil then self.priced = (self.priced or 0) + 1 end
-			if not (only and (net == nil or net <= 0)) then
+			local unprofitable = only and (net == nil or net <= 0)
+			if not unprofitable and not self:SmallMarket(id) then
 				local catID = info.categoryID or 0
 				local c = cats[catID]
 				if not c then
@@ -1471,10 +1489,12 @@ end
 -- Auction House scan, not a profession without profit, and the text says how to get prices.
 List.EMPTY_NO_PRICES = "No prices yet, so no recipe can be shown as profitable.\n\nScan the Auction House (the CraftProfit Scan button there, or /cf scan), or turn off Profitable only (/cf profit)."
 List.EMPTY_NO_PROFIT = "No recipe makes a profit at the current prices.\n\nTurn off Profitable only (/cf profit) to see them all."
+List.EMPTY_SMALL_MARKETS = "Every recipe here is hidden: the Auction House lists too few of its items (or they are soulbound).\n\nTurn off Hide small markets (/cf stock off) or lower the limit (/cf stock <number>)."
 
 function List:EmptyText()
 	if #self.rows > 0 then return nil end
 	if CP.settings.profitableOnly and (self.priced or 0) == 0 then return self.EMPTY_NO_PRICES end
+	if not CP.settings.profitableOnly and CP.settings.stockFilter then return self.EMPTY_SMALL_MARKETS end
 	return self.EMPTY_NO_PROFIT
 end
 
