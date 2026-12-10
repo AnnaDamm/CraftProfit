@@ -143,22 +143,36 @@ function Scanner:GetAge(itemID)
 	return nil
 end
 
--- Average number of units listed over the scans of the last `days` days (a zero sample counts: the item was
--- gone). Second return: how many scans that is. nil when no scan of the item falls into those days.
+-- Average number of units listed over the last `days` days, weighted by time. The scan history has a sample for
+-- every full scan that saw the item, but only one zero sample when it disappears (Store skips repeated zeros), so
+-- each sample's count holds until the next sample. The window runs up to the last scan (realm.lastScan): an item
+-- that sold out and stayed gone counts as 0 for all those scans. A sample from before the window holds into it.
+-- Second return: how many samples fall into the window. nil without history, or when no scan falls into the window.
 function Scanner:GetAverageListed(itemID, days)
-	local h = CP:GetRealmDB().history[itemID]
+	local realm = CP:GetRealmDB()
+	local h = realm.history[itemID]
 	if not h or #h == 0 then return nil end
-	local since = time() - days * 86400
-	local sum, scans = 0, 0
-	for _, sample in ipairs(h) do
-		local sampleTime, quantity = sample[1], sample[3]
-		if sampleTime and sampleTime >= since then
-			sum = sum + (quantity or 0)
-			scans = scans + 1
+	local windowStart = time() - days * 86400
+	local windowEnd = math.max(h[#h][1] or 0, realm.lastScan or 0)
+	if windowEnd < windowStart then return nil end
+
+	local weighted, covered, inside = 0, 0, 0
+	for i, sample in ipairs(h) do
+		local sampleTime = sample[1] or 0
+		local nextTime = h[i + 1] and h[i + 1][1] or windowEnd
+		local from = math.max(sampleTime, windowStart)
+		local to = math.min(nextTime, windowEnd)
+		if to > from then
+			weighted = weighted + (sample[3] or 0) * (to - from)
+			covered = covered + (to - from)
 		end
+		if sampleTime >= windowStart then inside = inside + 1 end
 	end
-	if scans == 0 then return nil end
-	return sum / scans, scans
+	if covered > 0 then return weighted / covered, inside end
+	-- the only sample in the window is the last scan itself: its count is all there is
+	local newest = h[#h]
+	if (newest[1] or 0) >= windowStart then return newest[3] or 0, inside end
+	return nil
 end
 
 -- Units that disappeared between consecutive scans, extrapolated to 24h. Needs >= 2 scans
